@@ -17,5 +17,6 @@ __date__ = "2026-04-21"
 from .twoblock import twoblock
 from .rtb import rtb
 from .crtb import crtb
+from .tbtree import tbtree
 from .spadimo import spadimo
 from .crm import crm

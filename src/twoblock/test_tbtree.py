@@ -1,0 +1,205 @@
+# -*- coding: utf-8 -*-
+"""
+Tests for the `tbtree` class.
+
+Author: Sven Serneels
+"""
+
+import unittest
+
+import numpy as np
+import pandas as ps
+
+from .rtb import rtb
+from .tbtree import (
+    _TBNode,
+    _search_cut_exhaustive,
+    _search_cut_polynomial,
+    tbtree,
+)
+from .twoblock import twoblock
+
+
+class TestTBTree(unittest.TestCase):
+    """Test methods in the tbtree class."""
+
+    @classmethod
+    def setUpClass(cls):
+        print("...setupClass")
+
+    @classmethod
+    def tearDownClass(cls):
+        print("...teardownClass")
+
+    @classmethod
+    def setUp(self):
+        self.Yt = ps.read_csv("./data/cookie_lab_train.csv", index_col=0).T
+        self.Xt = ps.read_csv("./data/cookie_nir_train.csv", index_col=0).T
+        self.Yv = ps.read_csv("./data/cookie_lab_test.csv", index_col=0).T
+        self.Xv = ps.read_csv("./data/cookie_nir_test.csv", index_col=0).T
+        self.n_train = self.Xt.shape[0]
+        self.p = self.Xt.shape[1]
+        self.q = self.Yt.shape[1]
+
+    @classmethod
+    def tearDown(self):
+        del self.Xt
+        del self.Yt
+        del self.Xv
+        del self.Yv
+        del self.p
+        del self.q
+        del self.n_train
+
+    def test_fit_shapes(self):
+        """Tree builds, leaves partition the training rows, depth is honoured."""
+        tree = tbtree(
+            n_components_x=2, max_depth=2, n_min=3, scale="None", verbose=False
+        ).fit(self.Xt, self.Yt)
+
+        self.assertIsInstance(tree.tree_, _TBNode)
+        self.assertGreaterEqual(tree.n_leaves_, 2)
+        self.assertLessEqual(tree.depth_, 2)
+
+        members_concat = np.concatenate([leaf.members_ for leaf in tree.leaves_])
+        self.assertEqual(sorted(members_concat.tolist()), list(range(self.n_train)))
+        self.assertEqual(len(set(members_concat.tolist())), self.n_train)
+
+    def test_predict_shapes(self):
+        """predict / apply / transform return the expected shapes and ranges."""
+        tree = tbtree(
+            n_components_x=2, max_depth=2, n_min=3, scale="None", verbose=False
+        ).fit(self.Xt, self.Yt)
+
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+
+        leaf_ids = tree.apply(self.Xv)
+        self.assertEqual(leaf_ids.shape, (self.Xv.shape[0],))
+        self.assertTrue(((leaf_ids >= 0) & (leaf_ids < tree.n_leaves_)).all())
+
+        t_leaf = tree.transform(self.Xv)
+        self.assertEqual(t_leaf.shape, (self.Xv.shape[0],))
+
+    def test_constraints_honoured(self):
+        """max_depth and n_min constraints hold across a small grid."""
+        for max_depth in (1, 3):
+            for n_min in (3, 6):
+                tree = tbtree(
+                    n_components_x=2,
+                    max_depth=max_depth,
+                    n_min=n_min,
+                    scale="None",
+                    verbose=False,
+                ).fit(self.Xt, self.Yt)
+                self.assertLessEqual(tree.depth_, max_depth)
+                smallest = min(len(leaf.members_) for leaf in tree.leaves_)
+                self.assertGreaterEqual(smallest, n_min)
+
+    def test_leaf_beats_root_rmse(self):
+        """Tree's training-set RMSE is lower than a flat twoblock baseline."""
+        tree = tbtree(
+            n_components_x=3, max_depth=3, n_min=4, scale="None", verbose=False
+        ).fit(self.Xt, self.Yt)
+
+        yp_tree = tree.predict(self.Xt)
+        rmse_tree = np.sqrt(((self.Yt.values - yp_tree) ** 2).mean())
+
+        flat = twoblock(n_components_x=3, scale="None", verbose=False).fit(
+            self.Xt, self.Yt
+        )
+        yp_flat = flat.predict(self.Xt)
+        rmse_flat = np.sqrt(((self.Yt.values - yp_flat) ** 2).mean())
+
+        self.assertLess(rmse_tree, rmse_flat)
+
+    def test_base_swap_rtb(self):
+        """`base='rtb'` produces a tree of `rtb` leaf models."""
+        tree = tbtree(
+            base="rtb",
+            n_components_x=2,
+            max_depth=2,
+            n_min=3,
+            scale="mad",
+            centre="median",
+            base_kwargs={"fun": "Hampel"},
+            verbose=False,
+        ).fit(self.Xt, self.Yt)
+
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+        for leaf in tree.leaves_:
+            if leaf.model_ is not None:
+                self.assertIsInstance(leaf.model_, rtb)
+
+    def test_search_methods_agree(self):
+        """Polynomial and exhaustive searches return similar enough cuts."""
+        rng = np.random.RandomState(0)
+        N = 80
+        t1 = rng.randn(N)
+        Y = rng.randn(N, 2)
+
+        k_e, thr_e, cost_e = _search_cut_exhaustive(t1, Y, 0.3, 0.3, 5)
+        k_p, thr_p, cost_p = _search_cut_polynomial(t1, Y, 0.3, 0.3, 5)
+        self.assertIsNotNone(k_e)
+        self.assertIsNotNone(k_p)
+        # Polynomial is a heuristic; cost can be slightly worse, never NaN.
+        self.assertLessEqual(cost_p, cost_e * 1.05)
+
+    def test_cv_components(self):
+        """`cv=3` selects a per-node n_components and stores it on each node."""
+        tree = tbtree(
+            n_components_x=3, max_depth=2, n_min=4,
+            cv=3,
+            scale="None", verbose=False,
+        ).fit(self.Xt, self.Yt)
+
+        # at least one node has CV-selected params recorded
+        nodes_with_cv = [
+            leaf for leaf in tree.leaves_ if leaf.cv_overrides_
+        ]
+        self.assertGreater(len(nodes_with_cv), 0)
+        for leaf in tree.leaves_:
+            if not leaf.cv_overrides_:
+                continue
+            n_x = leaf.cv_overrides_["n_components_x"]
+            self.assertIn(n_x, [1, 2, 3])
+
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(yp).all())
+
+    def test_cv_sparsity(self):
+        """`cv_sparsity=True` searches over a small eta grid and fits cleanly."""
+        tree = tbtree(
+            n_components_x=2, max_depth=1, n_min=4,
+            sparse=True, eta_x=.5, eta_y=.5,
+            cv=3, cv_sparsity=True,
+            eta_x_grid=[0.1, 0.5],
+            scale="std", verbose=False,
+        ).fit(self.Xt, self.Yt)
+
+        for leaf in tree.leaves_:
+            if leaf.cv_overrides_:
+                self.assertIn(leaf.cv_overrides_["eta_x"], [0.1, 0.5])
+
+    def test_AB_sweep_sane(self):
+        """A and B sweeps fit, produce finite predictions and 1-4 leaves."""
+        for A, B in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.3, 0.3)]:
+            tree = tbtree(
+                n_components_x=2,
+                max_depth=2,
+                n_min=3,
+                A=A,
+                B=B,
+                scale="None",
+                verbose=False,
+            ).fit(self.Xt, self.Yt)
+            self.assertGreaterEqual(tree.n_leaves_, 1)
+            self.assertLessEqual(tree.n_leaves_, 4)
+            yp = tree.predict(self.Xv)
+            self.assertTrue(np.isfinite(yp).all())
+
+
+if __name__ == "__main__":
+    unittest.main()
