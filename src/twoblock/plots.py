@@ -426,7 +426,8 @@ def tbtree_score_scatter(tree, X=None, comp_x=0, comp_y=1, title=None):
         T = np.asarray(scale_data(Xn, root.x_loc_, root.x_sca_)) @ \
             np.asarray(root.x_weights_)
 
-    if T.shape[1] <= max(comp_x, comp_y):
+    one_dim = T.shape[1] == 1
+    if T.shape[1] <= max(comp_x, comp_y) and not one_dim:
         raise ValueError(
             f"Root model has only {T.shape[1]} components; "
             f"cannot plot comp_x={comp_x}, comp_y={comp_y}."
@@ -438,13 +439,20 @@ def tbtree_score_scatter(tree, X=None, comp_x=0, comp_y=1, title=None):
         "teal", "goldenrod", "slategray", "deeppink", "olive",
         "navy", "tomato", "darkgreen", "saddlebrown", "darkmagenta",
     ]
+    rng = np.random.default_rng(0)
     for lid in range(tree.n_leaves_):
         sel = leaf_ids == lid
         if not sel.any():
             continue
         n_train = len(tree.leaves_[lid].members_)
+        if one_dim:
+            xv = T[sel, 0]
+            yv = lid + 0.15 * rng.standard_normal(int(sel.sum()))
+        else:
+            xv = T[sel, comp_x]
+            yv = T[sel, comp_y]
         fig.add_trace(go.Scatter(
-            x=T[sel, comp_x], y=T[sel, comp_y], mode="markers",
+            x=xv, y=yv, mode="markers",
             marker=dict(color=palette[lid % len(palette)], size=8, opacity=0.8),
             name=f"L{lid} (n_train={n_train})",
         ))
@@ -452,7 +460,8 @@ def tbtree_score_scatter(tree, X=None, comp_x=0, comp_y=1, title=None):
     fig.update_layout(
         title=title or "Root-model scores coloured by leaf",
         xaxis_title=f"t{comp_x + 1}",
-        yaxis_title=f"t{comp_y + 1}",
+        yaxis_title=("leaf id (jittered)" if one_dim
+                     else f"t{comp_y + 1}"),
         height=_DEFAULT_HEIGHT,
         template="simple_white",
     )

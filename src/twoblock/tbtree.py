@@ -195,6 +195,55 @@ def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12):
     return int(best_k), float(threshold), float(best_c)
 
 
+def _search_cut_kmeans(
+    t1, u1, Y, A, B, n_min, random_state=0, t1_separation_eps=0.05
+):
+    """k-means (k=2) split in the (t1, u1) inner-relation plane.
+
+    Standardises (t1, u1), runs KMeans(2), and takes the t1-midpoint of the
+    two cluster centroids as the candidate split. The resulting threshold is
+    snapped to the nearest valid cut between adjacent sorted t1 values so
+    routing reuses the existing 1-D ``t1 <= threshold`` machinery, and the
+    cost is read off the same Eq. 1 ``_cut_arrays`` computation as the other
+    searches (so dendrogram heights remain comparable).
+
+    Splits whose two cluster centroids barely separate along t1 are rejected
+    (they cannot be routed from X alone at predict time, since u1 is a
+    Y-side score that's unavailable for new observations).
+    """
+    from sklearn.cluster import KMeans
+
+    N = len(t1)
+    if N < 2 * n_min:
+        return None, None, np.inf
+
+    t1 = np.asarray(t1, dtype="float64")
+    u1 = np.asarray(u1, dtype="float64")
+    pts = np.column_stack([t1, u1])
+    mu = pts.mean(axis=0)
+    sd = pts.std(axis=0, ddof=1)
+    sd = np.where(sd < 1e-12, 1.0, sd)
+    pts_std = (pts - mu) / sd
+
+    km = KMeans(n_clusters=2, n_init=10, random_state=random_state).fit(pts_std)
+    centroids_std = km.cluster_centers_
+
+    # Reject when the cluster centroids barely move along t1: that split is
+    # essentially "vertical" in the (t1, u1) plane and unroutable from X.
+    if abs(centroids_std[0, 0] - centroids_std[1, 0]) < t1_separation_eps:
+        return None, None, np.inf
+
+    t1_thr_raw = 0.5 * (centroids_std[0, 0] + centroids_std[1, 0]) * sd[0] + mu[0]
+
+    ts, _Ys, cost_arr, valid = _cut_arrays(t1, Y, A, B, n_min)
+    k = int(np.searchsorted(ts, t1_thr_raw, side="right"))
+    if k < n_min or k > N - n_min or not valid[k - 1]:
+        return None, None, np.inf
+
+    threshold = 0.5 * (ts[k - 1] + ts[k])
+    return int(k), float(threshold), float(cost_arr[k - 1])
+
+
 # ---------------------------------------------------------------------------
 # Public class
 # ---------------------------------------------------------------------------
@@ -229,8 +278,11 @@ class tbtree(
     A, B : float in [0, 1].
         Trade-offs in the cut function. A = 0.3, B = 0.3 by default
         (paper-recommended balanced settings).
-    search : {'exhaustive', 'polynomial'}, default 'exhaustive'.
-        Cut search strategy. Polynomial is a heuristic speed-up.
+    search : {'exhaustive', 'polynomial', 'kmeans'}, default 'exhaustive'.
+        Cut search strategy. ``'polynomial'`` is a heuristic speed-up.
+        ``'kmeans'`` runs a 2-cluster k-means in the (t1, u1) inner-relation
+        plane and uses the t1-midpoint of the cluster centroids as the cut;
+        requires multivariate Y (otherwise u1 is degenerate).
     centre, scale, sparse, eta_x, eta_y :
         Forwarded to every per-node base estimator.
     base_kwargs : dict or None.
@@ -354,6 +406,24 @@ class tbtree(
         base_args.update(overrides)
         return cls(**base_args, **kwargs)
 
+    @staticmethod
+    def _scrub_nan_coef(model, X_train, Y_train):
+        """Replace NaN entries in ``model.coef_``/``model.intercept_`` with
+        coefficient 0 / Y-mean intercept. NaNs come from the base estimator's
+        rescale step when a column is constant on the training subset — coef
+        0 is the correct interpretation for that column.
+        """
+        coef = np.asarray(model.coef_)
+        if not np.isfinite(coef).all():
+            coef = np.where(np.isfinite(coef), coef, 0.0)
+            model.coef_ = coef
+            intercept = np.asarray(model.intercept_)
+            if not np.isfinite(intercept).all():
+                ymean = Y_train.mean(axis=0).reshape(intercept.shape)
+                xmean = X_train.mean(axis=0)
+                model.intercept_ = ymean - xmean @ coef
+        return model
+
     def _cv_select_params(self, Xs, Ys):
         """Select base-estimator params for one node by k-fold CV.
 
@@ -406,11 +476,9 @@ class tbtree(
                 for ex in eta_x_grid:
                     for ey in eta_y_grid:
                         fold_scores = []
-                        valid = True
                         for tr, va in cv.split(Xs):
                             if len(tr) - 1 < max(n_x, n_y):
-                                valid = False
-                                break
+                                continue                # fold too small
                             try:
                                 m = self._make_base(
                                     n_components_x=n_x,
@@ -418,17 +486,22 @@ class tbtree(
                                     eta_x=ex, eta_y=ey,
                                 )
                                 m.fit(Xs[tr], Ys[tr])
+                                m = self._scrub_nan_coef(m, Xs[tr], Ys[tr])
                                 yp = np.asarray(m.predict(Xs[va]))
-                                per_col_mse = ((Ys[va] - yp) ** 2).mean(axis=0)
-                                fold_scores.append(
-                                    float((per_col_mse / Ys_var).sum())
-                                )
                             except (AssertionError, ValueError):
-                                valid = False
-                                break
-                        if not valid:
+                                continue
+                            if not np.isfinite(yp).all():
+                                continue                # zero-scale slice
+                            per_col_mse = ((Ys[va] - yp) ** 2).mean(axis=0)
+                            fold_scores.append(
+                                float((per_col_mse / Ys_var).sum())
+                            )
+                        if len(fold_scores) < 2:
+                            # need at least two valid folds for a stable score
                             continue
                         score = float(np.mean(fold_scores))
+                        if not np.isfinite(score):
+                            continue
                         if score < best_score:
                             best_score = score
                             best_params = dict(
@@ -459,12 +532,23 @@ class tbtree(
         cv_overrides = {}
         if self.cv is not None:
             cv_overrides = self._cv_select_params(Xs, Ys)
+            if not cv_overrides:
+                # CV couldn't find any valid candidate (small node, degenerate
+                # folds, etc.). Fall back to the smallest safe model so the
+                # node still produces a fitted estimator.
+                cv_overrides = dict(n_components_x=1, n_components_y=1,
+                                    eta_x=self.eta_x, eta_y=self.eta_y)
 
         try:
             model = self._make_base(**cv_overrides)
             model.fit(Xs, Ys)
         except AssertionError:
             return self._force_leaf(depth, idx, model=None)
+
+        # Defensive: when a column is constant within this node's subset, the
+        # base estimator's rescale step divides by 0 and leaves NaN entries
+        # in coef_/intercept_. Scrub them so the leaf stays functional.
+        model = self._scrub_nan_coef(model, Xs, Ys)
 
         if self.sparse:
             indret = getattr(model, "x_indret_", None)
@@ -493,6 +577,11 @@ class tbtree(
         elif self.search == "polynomial":
             k, thr, cost = _search_cut_polynomial(
                 t1, Ys, self.A, self.B, self.n_min
+            )
+        elif self.search == "kmeans":
+            u1 = np.asarray(model.y_scores_)[:, 0]
+            k, thr, cost = _search_cut_kmeans(
+                t1, u1, Ys, self.A, self.B, self.n_min
             )
         else:
             raise ValueError(f"Unknown search='{self.search}'")
@@ -563,6 +652,13 @@ class tbtree(
         n, p = X.shape
         if Y.shape[0] != n:
             raise ValueError("Number of cases in X and Y needs to agree")
+
+        if self.search == "kmeans" and Y.shape[1] < 2:
+            raise ValueError(
+                "search='kmeans' requires multivariate Y (Y.shape[1] >= 2); "
+                "u1 is degenerate when Y has a single column. Use "
+                "search='exhaustive' or search='polynomial' for univariate Y."
+            )
 
         self._X_train = X.copy() if self.copy else X
         self._Y_train = Y.copy() if self.copy else Y

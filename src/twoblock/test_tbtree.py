@@ -14,6 +14,7 @@ from .rtb import rtb
 from .tbtree import (
     _TBNode,
     _search_cut_exhaustive,
+    _search_cut_kmeans,
     _search_cut_polynomial,
     tbtree,
 )
@@ -182,6 +183,51 @@ class TestTBTree(unittest.TestCase):
         for leaf in tree.leaves_:
             if leaf.cv_overrides_:
                 self.assertIn(leaf.cv_overrides_["eta_x"], [0.1, 0.5])
+
+    def test_search_kmeans_fits(self):
+        """`search='kmeans'` builds a tree on multivariate Y and predicts."""
+        tree = tbtree(
+            n_components_x=2, max_depth=2, n_min=3,
+            search="kmeans", scale="None", verbose=False,
+        ).fit(self.Xt, self.Yt)
+
+        self.assertIsInstance(tree.tree_, _TBNode)
+        self.assertGreaterEqual(tree.n_leaves_, 1)
+        self.assertLessEqual(tree.depth_, 2)
+
+        members_concat = np.concatenate([leaf.members_ for leaf in tree.leaves_])
+        self.assertEqual(sorted(members_concat.tolist()), list(range(self.n_train)))
+
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(yp).all())
+
+    def test_search_kmeans_rejects_univariate_y(self):
+        """`search='kmeans'` raises on a single-column Y."""
+        Y_uni = self.Yt.iloc[:, [0]]
+        with self.assertRaises(ValueError):
+            tbtree(
+                n_components_x=2, max_depth=2, n_min=3,
+                search="kmeans", scale="None", verbose=False,
+            ).fit(self.Xt, Y_uni)
+
+    def test_search_cut_kmeans_basic(self):
+        """`_search_cut_kmeans` returns a valid cut on a separable toy plane."""
+        rng = np.random.RandomState(0)
+        N = 80
+        # Two well-separated blobs in (t1, u1).
+        t1 = np.concatenate([rng.randn(N // 2) - 2.0, rng.randn(N // 2) + 2.0])
+        u1 = np.concatenate([rng.randn(N // 2) - 1.0, rng.randn(N // 2) + 1.0])
+        Y = np.column_stack([u1, rng.randn(N)])
+
+        k, thr, cost = _search_cut_kmeans(t1, u1, Y, 0.3, 0.3, 5)
+        self.assertIsNotNone(k)
+        self.assertGreaterEqual(k, 5)
+        self.assertLessEqual(k, N - 5)
+        self.assertTrue(np.isfinite(cost))
+        # Threshold should land between the two blob means.
+        self.assertGreater(thr, -2.0)
+        self.assertLess(thr, 2.0)
 
     def test_AB_sweep_sane(self):
         """A and B sweeps fit, produce finite predictions and 1-4 leaves."""
