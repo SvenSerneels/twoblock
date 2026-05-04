@@ -229,6 +229,40 @@ class TestTBTree(unittest.TestCase):
         self.assertGreater(thr, -2.0)
         self.assertLess(thr, 2.0)
 
+    def test_impurity_slope_fits(self):
+        """`impurity='slope'` builds a finite tree on cookie data."""
+        tree = tbtree(
+            n_components_x=2, max_depth=2, n_min=3,
+            impurity="slope", gamma=0.5,
+            scale="None", verbose=False,
+        ).fit(self.Xt, self.Yt)
+        self.assertGreaterEqual(tree.n_leaves_, 1)
+        self.assertLessEqual(tree.n_leaves_, 4)
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(yp).all())
+
+    def test_impurity_invalid_raises(self):
+        """Unknown ``impurity`` value is rejected at fit-time."""
+        with self.assertRaises(ValueError):
+            tbtree(
+                n_components_x=2, max_depth=2, n_min=3,
+                impurity="bogus", scale="None", verbose=False,
+            ).fit(self.Xt, self.Yt)
+
+    def test_impurity_slope_search_modes(self):
+        """``impurity='slope'`` runs through every search mode and predicts
+        in their shape contracts."""
+        for search in ("exhaustive", "polynomial", "kmeans"):
+            tree = tbtree(
+                n_components_x=2, max_depth=2, n_min=3,
+                impurity="slope", gamma=0.0, search=search,
+                scale="None", verbose=False,
+            ).fit(self.Xt, self.Yt)
+            yp = tree.predict(self.Xv)
+            self.assertEqual(yp.shape, self.Yv.shape)
+            self.assertTrue(np.isfinite(yp).all())
+
     def test_AB_sweep_sane(self):
         """A and B sweeps fit, produce finite predictions and 1-4 leaves."""
         for A, B in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.3, 0.3)]:

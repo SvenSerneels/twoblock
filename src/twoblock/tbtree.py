@@ -103,13 +103,124 @@ def _cut_arrays(t1, Y, A, B, n_min):
     return ts, Ys, cost, valid
 
 
-def _search_cut_exhaustive(t1, Y, A, B, n_min):
+def _cut_arrays_slope(t1, T_full, Y, A, B, n_min, gamma=0.5, ridge=1e-8):
+    """Slope-aware cost arrays.
+
+    Replaces the Eriksson Y-variance term with a regression-based slope term
+    computed in the parent's score space ``T_full`` (shape ``(N, A_comps)``).
+    For every candidate cut ``k``,
+
+        slope_term = (RSS_L + RSS_R) / RSS_root
+                     - gamma * ||beta_L - beta_R||_F^2 / ||beta_root||_F^2
+
+    where each ``beta`` is the OLS regression of ``Y`` on ``T_full`` within the
+    corresponding child (cheap closed-form via a small ridge). The balance and
+    t1-cluster terms are kept identical to ``_cut_arrays`` so ``A`` and ``B``
+    retain their meaning.
+
+    Computed in O(N * A_comps^2 * q) via cumulative sufficient stats.
+    """
+    order = np.argsort(t1, kind="mergesort")
+    ts = t1[order]
+    Ts = np.asarray(T_full, dtype="float64")[order]
+    Ys = np.asarray(Y, dtype="float64")[order]
+    N, A_dim = Ts.shape
+    q = Ys.shape[1]
+
+    # Per-row outer products → cumulative sums (k = 0 .. N).
+    cum_tt = np.zeros((N + 1, A_dim, A_dim))
+    cum_tt[1:] = np.cumsum(np.einsum("ij,ik->ijk", Ts, Ts), axis=0)
+    cum_ty = np.zeros((N + 1, A_dim, q))
+    cum_ty[1:] = np.cumsum(np.einsum("ij,ik->ijk", Ts, Ys), axis=0)
+    cum_yy = np.zeros(N + 1)
+    cum_yy[1:] = np.cumsum(np.einsum("ij,ij->i", Ys, Ys), axis=0)
+
+    total_tt = cum_tt[-1]
+    total_ty = cum_ty[-1]
+    total_yy = cum_yy[-1]
+
+    eye_A = np.eye(A_dim)
+    try:
+        beta_root = np.linalg.solve(total_tt + ridge * eye_A, total_ty)
+    except np.linalg.LinAlgError:
+        # fall back to the variance criterion if the parent T'T is singular
+        return _cut_arrays(t1, Y, A, B, n_min)
+    rss_root = float(max(total_yy - np.trace(beta_root.T @ total_ty), 1e-12))
+    coef_norm_root = float(max((beta_root ** 2).sum(), 1e-12))
+
+    k_arr = np.arange(1, N)
+    n1 = k_arr.astype("float64")
+    n2 = (N - k_arr).astype("float64")
+    bal = ((n1 - n2) ** 2) / ((n1 + n2) ** 2)
+
+    # t1-cluster term (same definition as in the variance criterion)
+    ST = ts.cumsum()
+    ST2 = (ts ** 2).cumsum()
+    mu_t_left = ST[:-1] / n1
+    mu_t_right = (ST[-1] - ST[:-1]) / n2
+    var_t_left = np.maximum(ST2[:-1] / n1 - mu_t_left ** 2, 0.0)
+    var_t_right = np.maximum((ST2[-1] - ST2[:-1]) / n2 - mu_t_right ** 2, 0.0)
+    V_t = float(max(ST2[-1] / N - (ST[-1] / N) ** 2, 0.0))
+    t_term = (var_t_left + var_t_right) / V_t if V_t > 0 else np.zeros_like(bal)
+
+    valid = (k_arr >= n_min) & (k_arr <= N - n_min) & (ts[:-1] != ts[1:])
+    cost = np.full(N - 1, np.inf)
+    if not valid.any():
+        return ts, Ys, cost, valid
+
+    idx = np.where(valid)[0]
+    tt_L = cum_tt[1:N][idx]
+    ty_L = cum_ty[1:N][idx]
+    yy_L = cum_yy[1:N][idx]
+    tt_R = total_tt[None, :, :] - tt_L
+    ty_R = total_ty[None, :, :] - ty_L
+    yy_R = total_yy - yy_L
+
+    eye_batch = np.broadcast_to(eye_A, tt_L.shape)
+    beta_L = np.linalg.solve(tt_L + ridge * eye_batch, ty_L)
+    beta_R = np.linalg.solve(tt_R + ridge * eye_batch, ty_R)
+
+    rss_L = np.maximum(yy_L - np.einsum("kij,kij->k", beta_L, ty_L), 0.0)
+    rss_R = np.maximum(yy_R - np.einsum("kij,kij->k", beta_R, ty_R), 0.0)
+
+    # Sample-size weight w_k = N_L N_R / N^2 in [0, 1/4]. Down-weights extreme
+    # cuts so noisy small-child OLS estimates can't dominate the divergence
+    # term. With this weight the principled (Chow) divergence reduces to pure
+    # residual minimisation exactly; the unweighted variant rewarded noisy
+    # splits, so this heuristic sits between the two.
+    n_left = n1[idx]
+    n_right = n2[idx]
+    w_k = (n_left * n_right) / float(N * N)
+
+    res_term = (rss_L + rss_R) / rss_root
+    div_term = w_k * ((beta_L - beta_R) ** 2).sum(axis=(1, 2)) / coef_norm_root
+    y_term = res_term - gamma * div_term
+
+    cost[idx] = (
+        B * bal[idx] + (1 - B) * (A * y_term + (1 - A) * t_term[idx])
+    )
+    return ts, Ys, cost, valid
+
+
+def _build_cost_arrays(t1, Y, A, B, n_min, *,
+                       impurity="variance", T_full=None, gamma=0.5):
+    """Dispatcher: pick ``_cut_arrays`` (variance) or ``_cut_arrays_slope``."""
+    if impurity == "slope" and T_full is not None:
+        return _cut_arrays_slope(t1, T_full, Y, A, B, n_min, gamma=gamma)
+    return _cut_arrays(t1, Y, A, B, n_min)
+
+
+def _search_cut_exhaustive(t1, Y, A, B, n_min, *,
+                           impurity="variance", T_full=None, gamma=0.5):
     """Exhaustive single-pass scan over admissible cuts."""
     N = len(t1)
     if N < 2 * n_min:
         return None, None, np.inf
 
-    ts, _Ys, cost, valid = _cut_arrays(t1, Y, A, B, n_min)
+    ts, _Ys, cost, valid = _build_cost_arrays(
+        t1, Y, A, B, n_min,
+        impurity=impurity, T_full=T_full, gamma=gamma,
+    )
     masked = np.where(valid, cost, np.inf)
     if not np.isfinite(masked).any():
         return None, None, np.inf
@@ -120,7 +231,8 @@ def _search_cut_exhaustive(t1, Y, A, B, n_min):
     return best_k, float(threshold), float(cost[idx])
 
 
-def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12):
+def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12, *,
+                           impurity="variance", T_full=None, gamma=0.5):
     """Piecewise-quadratic search (paper Sec. 3.1) for the cost minimum.
 
     Heuristic — guarded by a +-3 local sweep and explicit boundary evaluation.
@@ -130,7 +242,10 @@ def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12):
     if N < 2 * n_min:
         return None, None, np.inf
 
-    ts, _Ys, cost_arr, valid = _cut_arrays(t1, Y, A, B, n_min)
+    ts, _Ys, cost_arr, valid = _build_cost_arrays(
+        t1, Y, A, B, n_min,
+        impurity=impurity, T_full=T_full, gamma=gamma,
+    )
 
     def cost_at(k):                                    # k = size of left child
         if k < 1 or k > N - 1 or not valid[k - 1]:
@@ -185,6 +300,13 @@ def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12):
     # Step 8: explicit boundary cuts
     cost_cached(k_lo)
     cost_cached(k_hi)
+    # If polynomial heuristic gave nothing finite (rare under slope impurity
+    # with sharp non-quadratic landscapes), fall back to exhaustive.
+    if not any(np.isfinite(c) for c in cache.values()):
+        return _search_cut_exhaustive(
+            t1, Y, A, B, n_min,
+            impurity=impurity, T_full=T_full, gamma=gamma,
+        )
 
     finite_items = [(k, c) for k, c in cache.items() if np.isfinite(c)]
     if not finite_items:
@@ -196,7 +318,8 @@ def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12):
 
 
 def _search_cut_kmeans(
-    t1, u1, Y, A, B, n_min, random_state=0, t1_separation_eps=0.05
+    t1, u1, Y, A, B, n_min, random_state=0, t1_separation_eps=0.05, *,
+    impurity="variance", T_full=None, gamma=0.5,
 ):
     """k-means (k=2) split in the (t1, u1) inner-relation plane.
 
@@ -235,7 +358,10 @@ def _search_cut_kmeans(
 
     t1_thr_raw = 0.5 * (centroids_std[0, 0] + centroids_std[1, 0]) * sd[0] + mu[0]
 
-    ts, _Ys, cost_arr, valid = _cut_arrays(t1, Y, A, B, n_min)
+    ts, _Ys, cost_arr, valid = _build_cost_arrays(
+        t1, Y, A, B, n_min,
+        impurity=impurity, T_full=T_full, gamma=gamma,
+    )
     k = int(np.searchsorted(ts, t1_thr_raw, side="right"))
     if k < n_min or k > N - n_min or not valid[k - 1]:
         return None, None, np.inf
@@ -283,6 +409,30 @@ class tbtree(
         ``'kmeans'`` runs a 2-cluster k-means in the (t1, u1) inner-relation
         plane and uses the t1-midpoint of the cluster centroids as the cut;
         requires multivariate Y (otherwise u1 is degenerate).
+    impurity : {'variance', 'slope'}, default 'variance'.
+        ``'variance'`` is the Eriksson Y-variance criterion (default —
+        typically the best *predictor* on regime-mixture problems with
+        X-mean shifts: cutting on t1 induces conditional Y-mean shifts even
+        when E[Y | regime] is constant marginally, and the Y-variance term
+        picks those up).
+        ``'slope'`` replaces the Y-variance term with a regression-based
+        slope criterion: at each candidate cut, fit OLS of ``Y`` on the
+        parent's score matrix in each child, score by within-child residual
+        sum-of-squares (and optionally a sample-size-weighted coefficient
+        divergence reward, see ``gamma``). Empirically this trades a small
+        amount of R² for noticeably cleaner *leaf-to-regime correspondence*
+        (higher regime-F1 / lower per-leaf coef MSE), so prefer it when
+        interpretability of the leaves is the goal.
+    gamma : float, default 0.0.
+        Weight of the coefficient-divergence reward in the slope criterion.
+        The reward is sample-size weighted — ``(N_L * N_R / N^2) *
+        ||beta_L - beta_R||_F^2 / ||beta_root||_F^2`` — so extreme cuts
+        whose small children produce noisy OLS estimates do not dominate.
+        ``gamma=0`` (the default) reduces ``impurity='slope'`` to pure
+        residual-on-T minimisation, which is the form recommended by the
+        Chow-decomposition algebra and the only form that beats variance on
+        regime-F1 in our experiments. Larger values are exposed for
+        research use. Ignored when ``impurity='variance'``.
     centre, scale, sparse, eta_x, eta_y :
         Forwarded to every per-node base estimator.
     base_kwargs : dict or None.
@@ -333,6 +483,8 @@ class tbtree(
         A=0.3,
         B=0.3,
         search="exhaustive",
+        impurity="variance",
+        gamma=0.0,
         centre="mean",
         scale="None",
         sparse=False,
@@ -356,6 +508,8 @@ class tbtree(
         self.A = A
         self.B = B
         self.search = search
+        self.impurity = impurity
+        self.gamma = gamma
         self.centre = centre
         self.scale = scale
         self.sparse = sparse
@@ -570,18 +724,24 @@ class tbtree(
         else:
             t1 = np.asarray(model.x_scores_)[:, 0]
 
+        T_full = (np.asarray(model.x_scores_)
+                  if self.impurity == "slope" else None)
+        search_kw = dict(
+            impurity=self.impurity, T_full=T_full, gamma=self.gamma,
+        )
+
         if self.search == "exhaustive":
             k, thr, cost = _search_cut_exhaustive(
-                t1, Ys, self.A, self.B, self.n_min
+                t1, Ys, self.A, self.B, self.n_min, **search_kw
             )
         elif self.search == "polynomial":
             k, thr, cost = _search_cut_polynomial(
-                t1, Ys, self.A, self.B, self.n_min
+                t1, Ys, self.A, self.B, self.n_min, **search_kw
             )
         elif self.search == "kmeans":
             u1 = np.asarray(model.y_scores_)[:, 0]
             k, thr, cost = _search_cut_kmeans(
-                t1, u1, Ys, self.A, self.B, self.n_min
+                t1, u1, Ys, self.A, self.B, self.n_min, **search_kw
             )
         else:
             raise ValueError(f"Unknown search='{self.search}'")
@@ -658,6 +818,11 @@ class tbtree(
                 "search='kmeans' requires multivariate Y (Y.shape[1] >= 2); "
                 "u1 is degenerate when Y has a single column. Use "
                 "search='exhaustive' or search='polynomial' for univariate Y."
+            )
+        if self.impurity not in {"variance", "slope"}:
+            raise ValueError(
+                f"Unknown impurity='{self.impurity}'. "
+                "Choose from {'variance', 'slope'}."
             )
 
         self._X_train = X.copy() if self.copy else X
