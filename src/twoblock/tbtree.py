@@ -48,6 +48,7 @@ class _TBNode:
     t1_threshold_: float = np.nan
     split_dir_: Optional[np.ndarray] = None
     cv_overrides_: dict = field(default_factory=dict)
+    cv_score_: float = np.nan
     left_: Optional["_TBNode"] = None
     right_: Optional["_TBNode"] = None
     is_leaf_: bool = True
@@ -493,6 +494,7 @@ class tbtree(
         base_kwargs=None,
         cv=None,
         cv_sparsity=False,
+        cv_tol=0.01,
         n_components_x_grid=None,
         n_components_y_grid=None,
         eta_x_grid=None,
@@ -518,6 +520,7 @@ class tbtree(
         self.base_kwargs = base_kwargs
         self.cv = cv
         self.cv_sparsity = cv_sparsity
+        self.cv_tol = cv_tol
         self.n_components_x_grid = n_components_x_grid
         self.n_components_y_grid = n_components_y_grid
         self.eta_x_grid = eta_x_grid
@@ -578,11 +581,18 @@ class tbtree(
                 model.intercept_ = ymean - xmean @ coef
         return model
 
-    def _cv_select_params(self, Xs, Ys):
+    def _cv_select_params(self, Xs, Ys, Ys_var_override=None):
         """Select base-estimator params for one node by k-fold CV.
 
-        Returns a dict suitable for ``_make_base(**dict)`` — empty if CV
-        cannot run (e.g. node too small for the requested n_splits).
+        Returns ``(params, score)`` where ``params`` is a dict suitable for
+        ``_make_base(**params)`` — empty if CV cannot run (e.g. node too
+        small for the requested n_splits) — and ``score`` is the mean
+        per-Y-column-variance-normalised fold MSE for the selected params
+        (``np.inf`` if no candidate was scorable).
+
+        ``Ys_var_override`` lets a caller (the CV-termination gate) pass the
+        parent's Y-variance so parent and child scores share a denominator
+        and remain comparable. Defaults to the node's own Y-variance.
         """
         from sklearn.model_selection import KFold
 
@@ -590,7 +600,7 @@ class tbtree(
         if isinstance(self.cv, int):
             n_splits = max(2, min(self.cv, n // 2))
             if n < n_splits * 2:
-                return {}
+                return {}, np.inf
             cv = KFold(n_splits=n_splits, shuffle=True, random_state=0)
         else:
             cv = self.cv
@@ -613,10 +623,15 @@ class tbtree(
         user_n_y_grid = (list(self.n_components_y_grid)
                          if self.n_components_y_grid is not None else None)
 
-        # Per-Y-column variance over the node's data (broadcast denominator
-        # so each response contributes equally to the CV score, regardless
-        # of its raw scale).
-        Ys_var = np.maximum(Ys.var(axis=0), 1e-12)
+        # Per-Y-column variance broadcast as denominator so each response
+        # contributes equally to the CV score, regardless of its raw scale.
+        # The gate passes the parent's variance via ``Ys_var_override`` so
+        # parent and child scores share a denominator and are comparable;
+        # standalone calls fall back to the node's own variance.
+        if Ys_var_override is not None:
+            Ys_var = np.maximum(np.asarray(Ys_var_override), 1e-12)
+        else:
+            Ys_var = np.maximum(Ys.var(axis=0), 1e-12)
 
         best_score, best_params = np.inf, None
         for n_x in n_x_grid:
@@ -663,7 +678,7 @@ class tbtree(
                                 n_components_y=n_y,
                                 eta_x=ex, eta_y=ey,
                             )
-        return best_params or {}
+        return (best_params or {}), best_score
 
     @staticmethod
     def _node_t1_for_new_X(node, Xn):
@@ -684,14 +699,16 @@ class tbtree(
             return self._force_leaf(depth, idx, model=None)
 
         cv_overrides = {}
+        cv_score = np.nan
         if self.cv is not None:
-            cv_overrides = self._cv_select_params(Xs, Ys)
+            cv_overrides, cv_score = self._cv_select_params(Xs, Ys)
             if not cv_overrides:
                 # CV couldn't find any valid candidate (small node, degenerate
                 # folds, etc.). Fall back to the smallest safe model so the
                 # node still produces a fitted estimator.
                 cv_overrides = dict(n_components_x=1, n_components_y=1,
                                     eta_x=self.eta_x, eta_y=self.eta_y)
+                cv_score = np.nan
 
         try:
             model = self._make_base(**cv_overrides)
@@ -709,11 +726,13 @@ class tbtree(
             if indret is not None and len(indret) == 0:
                 node = self._force_leaf(depth, idx, model=model)
                 node.cv_overrides_ = dict(cv_overrides)
+                node.cv_score_ = cv_score
                 return node
 
         node = _TBNode(
             depth_=depth, members_=idx, model_=model,
             cv_overrides_=dict(cv_overrides),
+            cv_score_=cv_score,
         )
 
         if depth >= self.max_depth or len(idx) < 2 * self.n_min:
@@ -752,6 +771,31 @@ class tbtree(
         order = np.argsort(t1, kind="mergesort")
         left_local = order[:k]
         right_local = order[k:]
+
+        if (self.cv is not None and np.isfinite(cv_score) and cv_score > 0):
+            # Use the parent's Y-variance as the shared denominator so the
+            # children's CV scores live on the same scale as cv_score.
+            parent_Ys_var = np.maximum(Ys.var(axis=0), 1e-12)
+            _, score_left = self._cv_select_params(
+                Xs[left_local], Ys[left_local],
+                Ys_var_override=parent_Ys_var,
+            )
+            _, score_right = self._cv_select_params(
+                Xs[right_local], Ys[right_local],
+                Ys_var_override=parent_Ys_var,
+            )
+            if np.isfinite(score_left) and np.isfinite(score_right):
+                n_l = len(left_local)
+                n_r = len(right_local)
+                combined = (n_l * score_left + n_r * score_right) / (n_l + n_r)
+                rel_gain = (cv_score - combined) / cv_score
+                if rel_gain < self.cv_tol:
+                    if self.verbose:
+                        print(
+                            f"  depth {depth}: CV gain {rel_gain:.4f} < "
+                            f"cv_tol {self.cv_tol} — refusing split"
+                        )
+                    return node
 
         node.is_leaf_ = False
         node.cost_ = cost

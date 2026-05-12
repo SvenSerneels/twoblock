@@ -184,6 +184,58 @@ class TestTBTree(unittest.TestCase):
             if leaf.cv_overrides_:
                 self.assertIn(leaf.cv_overrides_["eta_x"], [0.1, 0.5])
 
+    def test_cv_termination_default_prunes(self):
+        """Default ``cv_tol=0.01`` produces a tree no larger than ``cv_tol=-1``
+        (which lets every split through)."""
+        common = dict(
+            n_components_x=2, max_depth=3, n_min=4,
+            cv=3, scale="None", verbose=False,
+        )
+        tree_default = tbtree(**common).fit(self.Xt, self.Yt)
+        tree_open = tbtree(cv_tol=-1.0, **common).fit(self.Xt, self.Yt)
+
+        self.assertLessEqual(tree_default.n_leaves_, tree_open.n_leaves_)
+        for tree in (tree_default, tree_open):
+            yp = tree.predict(self.Xv)
+            self.assertEqual(yp.shape, self.Yv.shape)
+            self.assertTrue(np.isfinite(yp).all())
+
+    def test_cv_termination_off_when_cv_none(self):
+        """``cv=None`` keeps the gate inactive — tree shape is independent of
+        ``cv_tol``."""
+        common = dict(
+            n_components_x=2, max_depth=2, n_min=4,
+            cv=None, scale="None", verbose=False,
+        )
+        tree_low = tbtree(cv_tol=0.01, **common).fit(self.Xt, self.Yt)
+        tree_high = tbtree(cv_tol=0.99, **common).fit(self.Xt, self.Yt)
+        self.assertEqual(tree_low.n_leaves_, tree_high.n_leaves_)
+        self.assertEqual(tree_low.depth_, tree_high.depth_)
+
+    def test_cv_score_populated(self):
+        """Every node fitted with ``cv`` set carries a ``cv_score_``: finite
+        when CV could run on its rows, NaN when the node was too small."""
+        tree = tbtree(
+            n_components_x=2, max_depth=2, n_min=4,
+            cv=3, scale="None", verbose=False,
+        ).fit(self.Xt, self.Yt)
+
+        # Walk the whole tree, not just leaves.
+        def _walk(node):
+            yield node
+            if node.left_ is not None:
+                yield from _walk(node.left_)
+            if node.right_ is not None:
+                yield from _walk(node.right_)
+
+        nodes = list(_walk(tree.tree_))
+        # The root must have a finite CV score — it has the full training set.
+        self.assertTrue(np.isfinite(tree.tree_.cv_score_))
+        # Every cv_score_ is either finite or NaN (never inf).
+        for n in nodes:
+            self.assertFalse(np.isposinf(n.cv_score_))
+            self.assertFalse(np.isneginf(n.cv_score_))
+
     def test_search_kmeans_fits(self):
         """`search='kmeans'` builds a tree on multivariate Y and predicts."""
         tree = tbtree(
