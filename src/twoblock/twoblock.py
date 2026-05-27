@@ -131,7 +131,12 @@ class twoblock(
         if 'zero_value' in kwargs:
             self.zero_value = kwargs.pop('zero_value')
         else:
-            self.zero_value = 1e-8
+            # Eliminated weights are set to exactly 0: a non-zero sentinel
+            # (formerly 1e-8) interacts with std-autoscaling to produce
+            # exploding coefficients on near-constant columns, since the
+            # rescaling multiplies the sentinel by 1/std (huge for a flat
+            # spectral channel). Exact zero removes the variable cleanly.
+            self.zero_value = 0.0
 
     def fit(self, X, Y):
         """

@@ -120,6 +120,35 @@ class TestTwoBlock(unittest.TestCase):
         ypttb = tb.predict(self.Xv)
         self.assertEqual(ypttb.shape, self.Yv.shape)
 
+    def test_fit_sparse_constant_column(self):
+        """Sparse fit must stay numerically stable when X carries a
+        near-constant (near-zero-variance) column.
+
+        Regression test: with a non-zero eliminated-weight sentinel, the
+        std-autoscaling rescaling (multiply by 1/std) turned a flat column
+        into a coefficient of order 1e9, which exploded predictions. With
+        the sentinel set to exactly 0 the dead column drops out cleanly.
+        """
+        Xt = self.Xt.copy()
+        Xv = self.Xv.copy()
+        # Force the first column to be essentially constant (std ~ 1e-15).
+        Xt.iloc[:, 0] = 5.0
+        Xt.iloc[0, 0] = 5.0 + 1e-15
+        Xv.iloc[:, 0] = 5.0
+
+        tb = twoblock(
+            n_components_x=5, n_components_y=2,
+            eta_x=.9, scale="std", sparse=True
+        )
+        tb.fit(Xt, self.Yt)
+
+        self.assertTrue(np.all(np.isfinite(tb.coef_)))
+        self.assertLess(np.abs(tb.coef_).max(), 1e3)
+
+        yp = tb.predict(Xv)
+        self.assertTrue(np.all(np.isfinite(yp)))
+        self.assertEqual(yp.shape, self.Yv.shape)
+
 
 if __name__ == "__main__":
     unittest.main()
