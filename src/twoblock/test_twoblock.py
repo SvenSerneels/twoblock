@@ -153,6 +153,164 @@ class TestTwoBlock(unittest.TestCase):
             self.assertTrue(np.isfinite(tb.predict(X)).all(),
                             f"predict() not finite at scale={scale}")
 
+    def test_fit_coskew(self):
+        """Coskewness objective fits and predicts with sane output."""
+
+        tb = twoblock(
+            n_components_x=7, n_components_y=2,
+            scale="std", objective="coskew", verbose=False,
+        )
+        tb.fit(self.Xt, self.Yt)
+
+        self.assertEqual(tb.coef_.shape, (self.p, self.q))
+        self.assertTrue(np.isfinite(tb.coef_).all())
+        self.assertTrue(np.isfinite(tb.x_weights_).all())
+        self.assertTrue(np.isfinite(tb.x_expvar_).all())
+
+        # Weight columns come out of the HOPM with unit norm
+        wnorms = np.linalg.norm(tb.x_weights_, axis=0)
+        np.testing.assert_allclose(wnorms, np.ones(7), rtol=1e-8)
+
+        ypttb = tb.predict(self.Xv)
+        self.assertEqual(ypttb.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(ypttb).all())
+
+    def test_fit_combined(self):
+        """Combined cov+coskew objective fits and predicts."""
+
+        tb = twoblock(
+            n_components_x=7, n_components_y=2,
+            scale="std", objective="cov+coskew", gamma=.5, verbose=False,
+        )
+        tb.fit(self.Xt, self.Yt)
+
+        self.assertEqual(tb.coef_.shape, (self.p, self.q))
+        self.assertTrue(np.isfinite(tb.coef_).all())
+
+        ypttb = tb.predict(self.Xv)
+        self.assertEqual(ypttb.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(ypttb).all())
+
+    def test_fit_combined_gamma0_matches_cov(self):
+        """gamma=0 takes the exact covariance SVD path (bit-exact)."""
+
+        tb_cov = twoblock(
+            n_components_x=7, n_components_y=2, scale="std",
+            objective="cov", verbose=False,
+        )
+        tb_cov.fit(self.Xt, self.Yt)
+
+        tb_g0 = twoblock(
+            n_components_x=7, n_components_y=2, scale="std",
+            objective="cov+coskew", gamma=0.0, verbose=False,
+        )
+        tb_g0.fit(self.Xt, self.Yt)
+
+        np.testing.assert_array_equal(tb_cov.coef_, tb_g0.coef_)
+        np.testing.assert_array_equal(tb_cov.x_weights_, tb_g0.x_weights_)
+
+    def test_fit_combined_gamma1_matches_coskew(self):
+        """gamma=1 equals the pure coskewness objective."""
+
+        tb_cs = twoblock(
+            n_components_x=5, n_components_y=2, scale="std",
+            objective="coskew", verbose=False,
+        )
+        tb_cs.fit(self.Xt, self.Yt)
+
+        tb_g1 = twoblock(
+            n_components_x=5, n_components_y=2, scale="std",
+            objective="cov+coskew", gamma=1.0, verbose=False,
+        )
+        tb_g1.fit(self.Xt, self.Yt)
+
+        np.testing.assert_allclose(tb_cs.coef_, tb_g1.coef_, rtol=1e-10)
+
+    def test_fit_coskew_sparse(self):
+        """Soft-thresholding sparsity works with the coskew objective."""
+
+        tb = twoblock(
+            n_components_x=7, n_components_y=2,
+            eta_x=.8, scale="std", sparse=True,
+            objective="coskew", verbose=False,
+        )
+        tb.fit(self.Xt, self.Yt)
+
+        self.assertEqual(tb.coef_.shape, (self.p, self.q))
+        self.assertTrue(np.isfinite(tb.coef_).all())
+        self.assertTrue(
+            np.any(np.abs(tb.x_weights_) <= tb.zero_value),
+            "Sparse coskew X weights should have near-zero entries"
+        )
+        self.assertTrue(hasattr(tb, "x_indret_"))
+        self.assertTrue(hasattr(tb, "y_indret_"))
+
+        ypttb = tb.predict(self.Xv)
+        self.assertEqual(ypttb.shape, self.Yv.shape)
+
+    def test_coskew_deterministic(self):
+        """Two independent fits agree exactly (no RNG, pinned signs)."""
+
+        for objective, gamma in [("coskew", .5), ("cov+coskew", .5)]:
+            tb1 = twoblock(
+                n_components_x=5, n_components_y=2, scale="std",
+                objective=objective, gamma=gamma, verbose=False,
+            )
+            tb1.fit(self.Xt, self.Yt)
+            tb2 = twoblock(
+                n_components_x=5, n_components_y=2, scale="std",
+                objective=objective, gamma=gamma, verbose=False,
+            )
+            tb2.fit(self.Xt, self.Yt)
+
+            np.testing.assert_array_equal(tb1.coef_, tb2.coef_)
+            np.testing.assert_array_equal(tb1.x_weights_, tb2.x_weights_)
+
+    def test_coskew_invalid_params(self):
+        """Unknown objective or out-of-range gamma raise at fit time."""
+
+        tb = twoblock(n_components_x=2, objective="kurtosis", verbose=False)
+        self.assertRaises(AssertionError, tb.fit, self.Xt, self.Yt)
+
+        tb = twoblock(
+            n_components_x=2, objective="cov+coskew", gamma=1.5,
+            verbose=False,
+        )
+        self.assertRaises(AssertionError, tb.fit, self.Xt, self.Yt)
+
+    def test_coskew_recovers_planted_skew_direction(self):
+        """'coskew' finds a direction that covariance is blind to.
+
+        z is sampled antithetically (z paired with -z), so the sample
+        covariance of z with y = (z^2 - 1) + 0.1*x2 vanishes up to the
+        small additive noise: cov(z, z^2) = mean(z^3) = 0 exactly by
+        construction. The covariance objective therefore locks onto the
+        weak linear decoy x2, while E[z^2 y] = E[z^4] - E[z^2] = 2
+        makes the coskewness objective recover the z direction."""
+        rng = np.random.default_rng(42)
+        half = 500
+        g = rng.standard_normal(half)
+        z = np.concatenate([g, -g])
+        n = 2 * half
+        x2 = rng.standard_normal(n)
+        noise = rng.standard_normal((n, 4))
+        X = np.column_stack([z, x2, noise])
+        y = (z ** 2 - 1) + 0.1 * x2 + 0.05 * rng.standard_normal(n)
+        Y = y.reshape(-1, 1)
+
+        w = {}
+        for objective in ("cov", "coskew"):
+            tb = twoblock(
+                n_components_x=1, n_components_y=1, scale="std",
+                objective=objective, verbose=False,
+            )
+            tb.fit(X, Y)
+            wi = tb.x_weights_[:, 0]
+            w[objective] = wi / np.linalg.norm(wi)
+
+        self.assertGreater(np.abs(w["coskew"][0]), 0.9)
+        self.assertLess(np.abs(w["cov"][0]), 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
