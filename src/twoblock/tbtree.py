@@ -572,6 +572,22 @@ class tbtree(
         Chow-decomposition algebra and the only form that beats variance on
         regime-F1 in our experiments. Larger values are exposed for
         research use. Ignored when ``impurity='variance'``.
+    objective : {'cov', 'coskew', 'cov+coskew'}, default 'cov'.
+        Criterion the per-node `twoblock` latent directions maximise
+        (requires ``base='twoblock'``). ``'cov'`` is the published
+        covariance objective. ``'coskew'`` maximises the coskewness of
+        the scores, ``'cov+coskew'`` the convex combination weighted by
+        ``objective_gamma``. Because a two-regime node is a *mixture*
+        — and mixtures are non-normal — third-moment directions can
+        separate regimes along ``t1`` that covariance directions blur.
+        Coskewness is scale dependent: use ``scale='std'``.
+    objective_gamma : float in [0, 1], default 0.5.
+        Coskewness weight for ``objective='cov+coskew'``; forwarded to
+        the base estimator's ``gamma`` (renamed here because tbtree's
+        own ``gamma`` is the slope-divergence weight).
+    n_hopm_starts : int, default 5.
+        Multi-start count of the per-node HOPM for the coskewness-based
+        objectives; 1 = cheapest single-start.
     centre, scale, sparse, eta_x, eta_y :
         Forwarded to every per-node base estimator.
     base_kwargs : dict or None.
@@ -626,6 +642,9 @@ class tbtree(
         gamma=0.0,
         n_u_components=1,
         kmeans_plane="t1_u1",
+        objective="cov",
+        objective_gamma=0.5,
+        n_hopm_starts=5,
         centre="mean",
         scale="None",
         sparse=False,
@@ -654,6 +673,9 @@ class tbtree(
         self.gamma = gamma
         self.n_u_components = n_u_components
         self.kmeans_plane = kmeans_plane
+        self.objective = objective
+        self.objective_gamma = objective_gamma
+        self.n_hopm_starts = n_hopm_starts
         self.centre = centre
         self.scale = scale
         self.sparse = sparse
@@ -683,6 +705,8 @@ class tbtree(
             "n_components_x", "n_components_y", "centre", "scale",
             "sparse", "eta_x", "eta_y", "verbose", "copy",
         }
+        if self.base == "twoblock":
+            owned |= {"objective", "gamma", "n_hopm_starts"}
         collisions = owned.intersection(kwargs)
         if collisions:
             warnings.warn(
@@ -702,6 +726,20 @@ class tbtree(
             verbose=False,
             copy=True,
         )
+        if self.base == "twoblock":
+            # Note the rename: tbtree's own `gamma` is the slope-divergence
+            # weight, so the combined-objective weight travels as
+            # `objective_gamma` and lands on twoblock's `gamma`.
+            base_args.update(
+                objective=self.objective,
+                gamma=self.objective_gamma,
+                n_hopm_starts=self.n_hopm_starts,
+            )
+        elif self.objective != "cov":
+            raise ValueError(
+                f"objective='{self.objective}' requires base='twoblock'; "
+                "the robust bases do not support coskewness objectives yet."
+            )
         base_args.update(overrides)
         return cls(**base_args, **kwargs)
 

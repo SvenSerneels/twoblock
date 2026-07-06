@@ -478,6 +478,45 @@ class TestTBTree(unittest.TestCase):
             yp = tree.predict(self.Xv)
             self.assertTrue(np.isfinite(yp).all())
 
+    def test_objective_coskew_fits(self):
+        """Per-node coskewness objectives build a working tree."""
+        for objective in ("coskew", "cov+coskew"):
+            tree = tbtree(
+                n_components_x=2, max_depth=2, n_min=3, scale="std",
+                objective=objective, verbose=False,
+            ).fit(self.Xt, self.Yt)
+            self.assertGreaterEqual(tree.n_leaves_, 1)
+            yp = tree.predict(self.Xv)
+            self.assertEqual(yp.shape, self.Yv.shape)
+            self.assertTrue(np.isfinite(yp).all())
+
+    def test_objective_coskew_kmeans_plane(self):
+        """Coskew objective composes with the (t1, u1) k-means split."""
+        tree = tbtree(
+            n_components_x=2, max_depth=2, n_min=3, scale="std",
+            objective="coskew", search="kmeans", kmeans_plane="t1_u1",
+            verbose=False,
+        ).fit(self.Xt, self.Yt)
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(yp).all())
+
+    def test_objective_requires_twoblock_base(self):
+        """Coskew objectives are rejected for the robust bases."""
+        tree = tbtree(base="rtb", objective="coskew", verbose=False)
+        with self.assertRaises(ValueError):
+            tree.fit(self.Xt, self.Yt)
+
+    def test_objective_cov_unchanged(self):
+        """objective='cov' (default) reproduces the pre-coskew tree."""
+        kw = dict(n_components_x=2, max_depth=2, n_min=3, scale="None",
+                  verbose=False)
+        t_default = tbtree(**kw).fit(self.Xt, self.Yt)
+        t_cov = tbtree(objective="cov", **kw).fit(self.Xt, self.Yt)
+        np.testing.assert_array_equal(
+            t_default.predict(self.Xv), t_cov.predict(self.Xv)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
