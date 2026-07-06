@@ -281,6 +281,94 @@ class TestTBTree(unittest.TestCase):
         self.assertGreater(thr, -2.0)
         self.assertLess(thr, 2.0)
 
+    def test_kmeans_plane_t1_t2_fits(self):
+        """`search='kmeans'` with `kmeans_plane='t1_t2'` fits and predicts."""
+        tree = tbtree(
+            n_components_x=2, n_components_y=2, max_depth=2, n_min=3,
+            search="kmeans", kmeans_plane="t1_t2",
+            scale="None", verbose=False,
+        ).fit(self.Xt, self.Yt)
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(yp).all())
+
+    def test_kmeans_plane_u1_u2_fits(self):
+        """`search='kmeans'` with `kmeans_plane='u1_u2'` fits and predicts."""
+        tree = tbtree(
+            n_components_x=2, n_components_y=2, max_depth=2, n_min=3,
+            search="kmeans", kmeans_plane="u1_u2",
+            scale="None", verbose=False,
+        ).fit(self.Xt, self.Yt)
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(yp).all())
+
+    def test_kmeans_plane_t1_t2_requires_two_x_components(self):
+        with self.assertRaises(ValueError):
+            tbtree(
+                n_components_x=1, max_depth=2, n_min=3,
+                search="kmeans", kmeans_plane="t1_t2",
+                scale="None", verbose=False,
+            ).fit(self.Xt, self.Yt)
+
+    def test_kmeans_plane_u1_u2_requires_two_y_components(self):
+        with self.assertRaises(ValueError):
+            tbtree(
+                n_components_x=2, n_components_y=1, max_depth=2, n_min=3,
+                search="kmeans", kmeans_plane="u1_u2",
+                scale="None", verbose=False,
+            ).fit(self.Xt, self.Yt)
+
+    def test_kmeans_plane_invalid_raises(self):
+        with self.assertRaises(ValueError):
+            tbtree(
+                n_components_x=2, max_depth=2, n_min=3,
+                search="kmeans", kmeans_plane="bogus",
+                scale="None", verbose=False,
+            ).fit(self.Xt, self.Yt)
+
+    def test_impurity_kurtosis_u_fits(self):
+        """`impurity='kurtosis_u'` builds a finite tree and predicts."""
+        tree = tbtree(
+            n_components_x=2, n_components_y=2, max_depth=2, n_min=3,
+            impurity="kurtosis_u", n_u_components=2,
+            scale="None", verbose=False,
+        ).fit(self.Xt, self.Yt)
+        self.assertGreaterEqual(tree.n_leaves_, 1)
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(yp).all())
+
+    def test_impurity_kurtosis_u_picks_bimodal_split(self):
+        """On a clean bimodal-mixture toy, ``kurtosis_u`` recovers the
+        true regime as the root cut."""
+        rng = np.random.default_rng(0)
+        n = 120
+        mask = (np.arange(n) < n // 2).astype(float)
+        X = np.column_stack([
+            mask * 3 + 0.5 * rng.normal(size=n),
+            rng.normal(size=n),
+        ])
+        Y = np.column_stack([
+            mask * 4 + 0.2 * rng.normal(size=n),
+            -mask * 2 + 0.2 * rng.normal(size=n),
+        ])
+        tree = tbtree(
+            n_components_x=2, n_components_y=2, max_depth=1, n_min=10,
+            impurity="kurtosis_u", n_u_components=2,
+            scale="None", verbose=False,
+        ).fit(X, Y)
+        # At depth 1 with a clean bimodal mixture, the split should give
+        # two leaves each dominated by one regime (purity > 0.95).
+        self.assertEqual(tree.n_leaves_, 2)
+        labels = tree.apply(X)
+        purities = []
+        for l in np.unique(labels):
+            sel = labels == l
+            purities.append(max((mask[sel] == 0).sum(), (mask[sel] == 1).sum())
+                            / sel.sum())
+        self.assertGreater(min(purities), 0.95)
+
     def test_impurity_slope_fits(self):
         """`impurity='slope'` builds a finite tree on cookie data."""
         tree = tbtree(
@@ -301,6 +389,64 @@ class TestTBTree(unittest.TestCase):
                 n_components_x=2, max_depth=2, n_min=3,
                 impurity="bogus", scale="None", verbose=False,
             ).fit(self.Xt, self.Yt)
+
+    def test_impurity_variance_u_fits(self):
+        """`impurity='variance_u'` builds a finite tree and predicts."""
+        tree = tbtree(
+            n_components_x=2, n_components_y=2, max_depth=2, n_min=3,
+            impurity="variance_u", n_u_components=1,
+            scale="None", verbose=False,
+        ).fit(self.Xt, self.Yt)
+        self.assertGreaterEqual(tree.n_leaves_, 1)
+        self.assertLessEqual(tree.n_leaves_, 4)
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(yp).all())
+
+    def test_impurity_variance_u_search_modes(self):
+        """``impurity='variance_u'`` runs through every search mode."""
+        for search in ("exhaustive", "polynomial", "kmeans"):
+            tree = tbtree(
+                n_components_x=2, n_components_y=2, max_depth=2, n_min=3,
+                impurity="variance_u", n_u_components=1, search=search,
+                scale="None", verbose=False,
+            ).fit(self.Xt, self.Yt)
+            yp = tree.predict(self.Xv)
+            self.assertEqual(yp.shape, self.Yv.shape)
+            self.assertTrue(np.isfinite(yp).all())
+
+    def test_impurity_variance_u_reduces_to_variance_when_q1(self):
+        """With univariate Y, ``variance_u`` reduces to ``variance``: same
+        tree structure (leaves, depth) and bit-identical predictions."""
+        Yt1 = self.Yt.iloc[:, [0]]
+        Yv1 = self.Yv.iloc[:, [0]]
+        kw = dict(
+            n_components_x=2, n_components_y=1, max_depth=2, n_min=3,
+            scale="None", verbose=False,
+        )
+        tree_u = tbtree(impurity="variance_u", n_u_components=1, **kw).fit(
+            self.Xt, Yt1
+        )
+        tree_y = tbtree(impurity="variance", **kw).fit(self.Xt, Yt1)
+        self.assertEqual(tree_u.n_leaves_, tree_y.n_leaves_)
+        self.assertEqual(tree_u.depth_, tree_y.depth_)
+        yp_u = tree_u.predict(Yv1.shape[0] and self.Xv)
+        yp_y = tree_y.predict(self.Xv)
+        # u_1 = Y q_1 with q_1 = +-1 in 1-D ⇒ Var(u_1) = Var(Y), so the
+        # impurity cost is identical at every candidate cut and the trees
+        # match bit-for-bit.
+        np.testing.assert_allclose(yp_u, yp_y, atol=1e-12)
+
+    def test_impurity_variance_u_clamps_n_u_components(self):
+        """``n_u_components`` is clamped to the number of available u
+        columns; requesting more than ``n_components_y`` does not error."""
+        tree = tbtree(
+            n_components_x=2, n_components_y=2, max_depth=2, n_min=3,
+            impurity="variance_u", n_u_components=99,
+            scale="None", verbose=False,
+        ).fit(self.Xt, self.Yt)
+        yp = tree.predict(self.Xv)
+        self.assertTrue(np.isfinite(yp).all())
 
     def test_impurity_slope_search_modes(self):
         """``impurity='slope'`` runs through every search mode and predicts

@@ -203,16 +203,104 @@ def _cut_arrays_slope(t1, T_full, Y, A, B, n_min, gamma=0.5, ridge=1e-8):
     return ts, Ys, cost, valid
 
 
+def _cut_arrays_kurtosis(t1, U_used, A, B, n_min):
+    """Cost arrays using **kurtosis** of ``U_used`` in each child.
+
+    Symmetric to ``_cut_arrays`` but replaces the Y-variance term with a
+    *negative* size-weighted within-child kurtosis. Minimising cost therefore
+    *maximises* the per-child kurtosis summed across the ``K`` columns of
+    ``U_used`` — the signal expected when a parent's bimodal latent
+    distribution is split into two regime-pure unimodal children.
+
+    Computed in O(N · K) via cumulative sums of u, u², u³, u⁴ (and
+    standard algebraic identities for the second and fourth central
+    moments). The t1-cluster and balance terms keep their existing
+    definitions so ``A`` and ``B`` retain meaning — but note that the
+    kurtosis term is not bounded in [0, 1] the way Eriksson's normalised
+    variance term is, so the effective scale of ``A`` differs (typically
+    much lower kurtosis-A is needed for the same blend).
+    """
+    order = np.argsort(t1, kind="mergesort")
+    ts = t1[order]
+    Us = np.asarray(U_used, dtype="float64")[order]
+    N, K = Us.shape
+
+    S1 = Us.cumsum(axis=0)
+    S2 = (Us ** 2).cumsum(axis=0)
+    S3 = (Us ** 3).cumsum(axis=0)
+    S4 = (Us ** 4).cumsum(axis=0)
+    TS1, TS2, TS3, TS4 = S1[-1], S2[-1], S3[-1], S4[-1]
+
+    k = np.arange(1, N)
+    n1 = k.astype("float64")
+    n2 = (N - k).astype("float64")
+
+    def _central_moments(s1, s2, s3, s4, n):
+        m1 = s1 / n[:, None]
+        var = np.maximum(s2 / n[:, None] - m1 ** 2, 1e-12)
+        # Fourth central moment from raw moments: m4 = E[X⁴] − 4·μ·E[X³]
+        # + 6·μ²·E[X²] − 3·μ⁴.
+        cm4 = (s4 / n[:, None]
+               - 4 * m1 * s3 / n[:, None]
+               + 6 * m1 ** 2 * s2 / n[:, None]
+               - 3 * m1 ** 4)
+        return var, np.maximum(cm4, 0.0)
+
+    var_L, cm4_L = _central_moments(S1[:-1], S2[:-1], S3[:-1], S4[:-1], n1)
+    var_R, cm4_R = _central_moments(
+        TS1 - S1[:-1], TS2 - S2[:-1], TS3 - S3[:-1], TS4 - S4[:-1], n2,
+    )
+    kurt_L = (cm4_L / var_L ** 2).sum(axis=1)
+    kurt_R = (cm4_R / var_R ** 2).sum(axis=1)
+
+    # t1-cluster term — identical to ``_cut_arrays``.
+    ST = ts.cumsum()
+    ST2 = (ts ** 2).cumsum()
+    mu_t_L = ST[:-1] / n1
+    mu_t_R = (ST[-1] - ST[:-1]) / n2
+    var_t_L = np.maximum(ST2[:-1] / n1 - mu_t_L ** 2, 0.0)
+    var_t_R = np.maximum((ST2[-1] - ST2[:-1]) / n2 - mu_t_R ** 2, 0.0)
+    V_t = float(max(ST2[-1] / N - (ST[-1] / N) ** 2, 0.0))
+    t_term = (var_t_L + var_t_R) / V_t if V_t > 0 else np.zeros_like(n1)
+
+    # Size-weighted negative kurtosis: lower cost ⇒ higher within-child
+    # kurtosis ⇒ more peaked children.
+    kurt_term = -(n1 * kurt_L + n2 * kurt_R) / N
+
+    bal = ((n1 - n2) ** 2) / ((n1 + n2) ** 2)
+    cost = B * bal + (1 - B) * (A * kurt_term + (1 - A) * t_term)
+
+    valid = (k >= n_min) & (k <= N - n_min) & (ts[:-1] != ts[1:])
+    return ts, Us, cost, valid
+
+
 def _build_cost_arrays(t1, Y, A, B, n_min, *,
-                       impurity="variance", T_full=None, gamma=0.5):
-    """Dispatcher: pick ``_cut_arrays`` (variance) or ``_cut_arrays_slope``."""
+                       impurity="variance", T_full=None, U_used=None, gamma=0.5):
+    """Dispatcher across the four impurity criteria.
+
+    - ``variance``  : Eriksson Y-variance (raw Y block).
+    - ``variance_u``: Y-latent variance (substitute ``U_used`` for Y).
+      Algebraically equivalent to ``variance`` when ``n_u_components == q``
+      (orthonormal Q rotation preserves trace); a genuine reduction when
+      ``q > n_components_y``.
+    - ``slope``     : within-child OLS residuals on the parent's T_full,
+      with optional ``gamma`` coefficient-divergence reward.
+    - ``kurtosis_u``: per-column kurtosis of ``U_used`` (sign-flipped so
+      minimising cost = maximising within-child kurtosis = peaked, unimodal
+      children — the "separation between regimes" signal).
+    """
     if impurity == "slope" and T_full is not None:
         return _cut_arrays_slope(t1, T_full, Y, A, B, n_min, gamma=gamma)
+    if impurity == "kurtosis_u" and U_used is not None:
+        return _cut_arrays_kurtosis(t1, U_used, A, B, n_min)
+    if impurity == "variance_u" and U_used is not None:
+        return _cut_arrays(t1, U_used, A, B, n_min)
     return _cut_arrays(t1, Y, A, B, n_min)
 
 
 def _search_cut_exhaustive(t1, Y, A, B, n_min, *,
-                           impurity="variance", T_full=None, gamma=0.5):
+                           impurity="variance", T_full=None, U_used=None,
+                           gamma=0.5):
     """Exhaustive single-pass scan over admissible cuts."""
     N = len(t1)
     if N < 2 * n_min:
@@ -220,7 +308,7 @@ def _search_cut_exhaustive(t1, Y, A, B, n_min, *,
 
     ts, _Ys, cost, valid = _build_cost_arrays(
         t1, Y, A, B, n_min,
-        impurity=impurity, T_full=T_full, gamma=gamma,
+        impurity=impurity, T_full=T_full, U_used=U_used, gamma=gamma,
     )
     masked = np.where(valid, cost, np.inf)
     if not np.isfinite(masked).any():
@@ -233,7 +321,8 @@ def _search_cut_exhaustive(t1, Y, A, B, n_min, *,
 
 
 def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12, *,
-                           impurity="variance", T_full=None, gamma=0.5):
+                           impurity="variance", T_full=None, U_used=None,
+                           gamma=0.5):
     """Piecewise-quadratic search (paper Sec. 3.1) for the cost minimum.
 
     Heuristic — guarded by a +-3 local sweep and explicit boundary evaluation.
@@ -245,7 +334,7 @@ def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12, *,
 
     ts, _Ys, cost_arr, valid = _build_cost_arrays(
         t1, Y, A, B, n_min,
-        impurity=impurity, T_full=T_full, gamma=gamma,
+        impurity=impurity, T_full=T_full, U_used=U_used, gamma=gamma,
     )
 
     def cost_at(k):                                    # k = size of left child
@@ -268,7 +357,10 @@ def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12, *,
     triple = sorted({k_lo, (k_lo + k_hi) // 2, k_hi})
     if len(triple) < 3:
         # data so small that the seed points collide; fall back to exhaustive
-        return _search_cut_exhaustive(t1, Y, A, B, n_min)
+        return _search_cut_exhaustive(
+            t1, Y, A, B, n_min,
+            impurity=impurity, T_full=T_full, U_used=U_used, gamma=gamma,
+        )
 
     prev_kstar = -10 ** 9
     for _ in range(max_iter):
@@ -306,7 +398,7 @@ def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12, *,
     if not any(np.isfinite(c) for c in cache.values()):
         return _search_cut_exhaustive(
             t1, Y, A, B, n_min,
-            impurity=impurity, T_full=T_full, gamma=gamma,
+            impurity=impurity, T_full=T_full, U_used=U_used, gamma=gamma,
         )
 
     finite_items = [(k, c) for k, c in cache.items() if np.isfinite(c)]
@@ -319,49 +411,69 @@ def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12, *,
 
 
 def _search_cut_kmeans(
-    t1, u1, Y, A, B, n_min, random_state=0, t1_separation_eps=0.05, *,
-    impurity="variance", T_full=None, gamma=0.5,
+    plane_a, plane_b, Y, A, B, n_min,
+    random_state=0, t1_separation_eps=0.05, *,
+    t1_route=None,
+    impurity="variance", T_full=None, U_used=None, gamma=0.5,
 ):
-    """k-means (k=2) split in the (t1, u1) inner-relation plane.
+    """k-means (k=2) split in a 2-D score plane, with t1-axis routing.
 
-    Standardises (t1, u1), runs KMeans(2), and takes the t1-midpoint of the
-    two cluster centroids as the candidate split. The resulting threshold is
-    snapped to the nearest valid cut between adjacent sorted t1 values so
-    routing reuses the existing 1-D ``t1 <= threshold`` machinery, and the
-    cost is read off the same Eq. 1 ``_cut_arrays`` computation as the other
-    searches (so dendrogram heights remain comparable).
+    Standardises ``(plane_a, plane_b)``, runs KMeans(2), then projects the
+    cluster centroids onto the ``t1_route`` axis (the X-side score axis used
+    for prediction-time routing) to produce a 1-D threshold. The cost is read
+    off the same Eq. 1 ``_cut_arrays`` computation as the other searches so
+    dendrogram heights remain comparable.
 
-    Splits whose two cluster centroids barely separate along t1 are rejected
-    (they cannot be routed from X alone at predict time, since u1 is a
-    Y-side score that's unavailable for new observations).
+    ``plane_a, plane_b`` are the two clustering axes. ``t1_route`` is the
+    routing axis (defaults to ``plane_a`` for backward compatibility with the
+    original ``(t1, u1)`` plane). The three combinations exposed at the
+    ``tbtree`` level via ``kmeans_plane``:
+      - ``t1_u1`` (default): plane=(t1,u1), route=t1
+      - ``t1_t2``:           plane=(t1,t2), route=t1
+      - ``u1_u2``:           plane=(u1,u2), route=t1
+
+    Splits whose cluster centroids barely separate *along the routing axis*
+    are rejected — they cannot be re-evaluated from X alone at predict time.
     """
     from sklearn.cluster import KMeans
 
-    N = len(t1)
+    plane_a = np.asarray(plane_a, dtype="float64")
+    plane_b = np.asarray(plane_b, dtype="float64")
+    N = len(plane_a)
     if N < 2 * n_min:
         return None, None, np.inf
+    if t1_route is None:
+        t1_route = plane_a
+    t1 = np.asarray(t1_route, dtype="float64")
 
-    t1 = np.asarray(t1, dtype="float64")
-    u1 = np.asarray(u1, dtype="float64")
-    pts = np.column_stack([t1, u1])
+    pts = np.column_stack([plane_a, plane_b])
     mu = pts.mean(axis=0)
     sd = pts.std(axis=0, ddof=1)
     sd = np.where(sd < 1e-12, 1.0, sd)
     pts_std = (pts - mu) / sd
 
     km = KMeans(n_clusters=2, n_init=10, random_state=random_state).fit(pts_std)
-    centroids_std = km.cluster_centers_
-
-    # Reject when the cluster centroids barely move along t1: that split is
-    # essentially "vertical" in the (t1, u1) plane and unroutable from X.
-    if abs(centroids_std[0, 0] - centroids_std[1, 0]) < t1_separation_eps:
+    labels = km.labels_
+    mask0 = labels == 0
+    mask1 = ~mask0
+    if not mask0.any() or not mask1.any():
         return None, None, np.inf
 
-    t1_thr_raw = 0.5 * (centroids_std[0, 0] + centroids_std[1, 0]) * sd[0] + mu[0]
+    # Project cluster assignments onto the routing axis (per-cluster t1 mean
+    # in original units). Reject when the routing-axis separation is below
+    # ``t1_separation_eps`` of the routing-axis std — that split is
+    # essentially orthogonal to t1 and unroutable from X.
+    mean_t1_0 = float(t1[mask0].mean())
+    mean_t1_1 = float(t1[mask1].mean())
+    t1_sd = max(float(t1.std(ddof=1)), 1e-12)
+    if abs(mean_t1_0 - mean_t1_1) / t1_sd < t1_separation_eps:
+        return None, None, np.inf
+
+    t1_thr_raw = 0.5 * (mean_t1_0 + mean_t1_1)
 
     ts, _Ys, cost_arr, valid = _build_cost_arrays(
         t1, Y, A, B, n_min,
-        impurity=impurity, T_full=T_full, gamma=gamma,
+        impurity=impurity, T_full=T_full, U_used=U_used, gamma=gamma,
     )
     k = int(np.searchsorted(ts, t1_thr_raw, side="right"))
     if k < n_min or k > N - n_min or not valid[k - 1]:
@@ -407,15 +519,36 @@ class tbtree(
         (paper-recommended balanced settings).
     search : {'exhaustive', 'polynomial', 'kmeans'}, default 'exhaustive'.
         Cut search strategy. ``'polynomial'`` is a heuristic speed-up.
-        ``'kmeans'`` runs a 2-cluster k-means in the (t1, u1) inner-relation
-        plane and uses the t1-midpoint of the cluster centroids as the cut;
-        requires multivariate Y (otherwise u1 is degenerate).
-    impurity : {'variance', 'slope'}, default 'variance'.
-        ``'variance'`` is the Eriksson Y-variance criterion (default —
-        typically the best *predictor* on regime-mixture problems with
-        X-mean shifts: cutting on t1 induces conditional Y-mean shifts even
-        when E[Y | regime] is constant marginally, and the Y-variance term
-        picks those up).
+        ``'kmeans'`` runs a 2-cluster k-means in a 2-D score plane (chosen
+        by ``kmeans_plane``) and projects the resulting cluster assignments
+        onto the t1 axis to produce a routable threshold.
+    kmeans_plane : {'t1_u1', 't1_t2', 'u1_u2'}, default 't1_u1'.
+        Which 2-D score plane the ``search='kmeans'`` variant clusters in.
+        Routing always uses the first X-score t1 (the only axis available at
+        prediction time from X alone). ``'t1_u1'`` is the inner-relation
+        plane originally documented for tbtree; ``'t1_t2'`` clusters in the
+        first two X-side scores (requires ``n_components_x >= 2``);
+        ``'u1_u2'`` clusters in the first two Y-side scores (requires
+        ``n_components_y >= 2`` and multivariate Y).
+    impurity : {'variance', 'variance_u', 'slope', 'kurtosis_u'}, default
+        'variance'.
+        ``'variance'`` is the Eriksson Y-variance criterion: the raw
+        response block ``Y`` enters the impurity through its per-column
+        variance summed across responses.
+        ``'variance_u'`` replaces ``Var(Y)`` with
+        ``Var(u_1) + ... + Var(u_K)``, where the u-scores are the parent
+        fit's Y-side latents (columns of ``model.y_scores_``) and
+        ``K = n_u_components``. When ``K == q`` (Y rank), this is
+        algebraically equivalent to ``'variance'`` (orthonormal Q rotation
+        preserves trace). When ``q > n_components_y``, it is a true
+        dimension reduction of Y; ``K`` controls the reduction's rank.
+        ``'kurtosis_u'`` is the same machinery but uses *kurtosis* of the
+        u-columns instead of variance, with sign-flipped cost so that
+        minimising drives *high* within-child kurtosis — i.e. peaked,
+        unimodal children, the signature of regime-pure leaves on a
+        bimodal-latent parent. Use when the leaves are expected to be
+        compositionally distinct groups (separation-driven) rather than
+        smoothly-varying neighbourhoods of a continuous regime.
         ``'slope'`` replaces the Y-variance term with a regression-based
         slope criterion: at each candidate cut, fit OLS of ``Y`` on the
         parent's score matrix in each child, score by within-child residual
@@ -424,6 +557,11 @@ class tbtree(
         amount of R² for noticeably cleaner *leaf-to-regime correspondence*
         (higher regime-F1 / lower per-leaf coef MSE), so prefer it when
         interpretability of the leaves is the goal.
+    n_u_components : int, default 1.
+        Number of Y-side latent components used by ``impurity='variance_u'``.
+        Defaults to 1 (the leading canonical pair). Clamped to the number of
+        ``y_scores_`` columns actually returned by the base fit. Ignored
+        when ``impurity != 'variance_u'``.
     gamma : float, default 0.0.
         Weight of the coefficient-divergence reward in the slope criterion.
         The reward is sample-size weighted — ``(N_L * N_R / N^2) *
@@ -486,6 +624,8 @@ class tbtree(
         search="exhaustive",
         impurity="variance",
         gamma=0.0,
+        n_u_components=1,
+        kmeans_plane="t1_u1",
         centre="mean",
         scale="None",
         sparse=False,
@@ -512,6 +652,8 @@ class tbtree(
         self.search = search
         self.impurity = impurity
         self.gamma = gamma
+        self.n_u_components = n_u_components
+        self.kmeans_plane = kmeans_plane
         self.centre = centre
         self.scale = scale
         self.sparse = sparse
@@ -745,8 +887,14 @@ class tbtree(
 
         T_full = (np.asarray(model.x_scores_)
                   if self.impurity == "slope" else None)
+        U_used = None
+        if self.impurity in {"variance_u", "kurtosis_u"}:
+            U_all = np.asarray(model.y_scores_)
+            n_u = max(1, min(self.n_u_components, U_all.shape[1]))
+            U_used = U_all[:, :n_u]
         search_kw = dict(
-            impurity=self.impurity, T_full=T_full, gamma=self.gamma,
+            impurity=self.impurity, T_full=T_full, U_used=U_used,
+            gamma=self.gamma,
         )
 
         if self.search == "exhaustive":
@@ -758,9 +906,24 @@ class tbtree(
                 t1, Ys, self.A, self.B, self.n_min, **search_kw
             )
         elif self.search == "kmeans":
-            u1 = np.asarray(model.y_scores_)[:, 0]
+            X_scores = np.asarray(model.x_scores_)
+            Y_scores = np.asarray(model.y_scores_)
+            plane = self.kmeans_plane
+            t1_route_kw = {}
+            if plane == "t1_u1":
+                plane_a, plane_b = t1, Y_scores[:, 0]
+            elif plane == "t1_t2":
+                if X_scores.shape[1] < 2:
+                    return node                      # no t2 ⇒ leaf
+                plane_a, plane_b = t1, X_scores[:, 1]
+            else:                                    # "u1_u2"
+                if Y_scores.shape[1] < 2:
+                    return node                      # no u2 ⇒ leaf
+                plane_a, plane_b = Y_scores[:, 0], Y_scores[:, 1]
+                t1_route_kw["t1_route"] = t1
             k, thr, cost = _search_cut_kmeans(
-                t1, u1, Ys, self.A, self.B, self.n_min, **search_kw
+                plane_a, plane_b, Ys, self.A, self.B, self.n_min,
+                **t1_route_kw, **search_kw,
             )
         else:
             raise ValueError(f"Unknown search='{self.search}'")
@@ -857,16 +1020,34 @@ class tbtree(
         if Y.shape[0] != n:
             raise ValueError("Number of cases in X and Y needs to agree")
 
-        if self.search == "kmeans" and Y.shape[1] < 2:
-            raise ValueError(
-                "search='kmeans' requires multivariate Y (Y.shape[1] >= 2); "
-                "u1 is degenerate when Y has a single column. Use "
-                "search='exhaustive' or search='polynomial' for univariate Y."
-            )
-        if self.impurity not in {"variance", "slope"}:
+        if self.search == "kmeans":
+            if self.kmeans_plane not in {"t1_u1", "t1_t2", "u1_u2"}:
+                raise ValueError(
+                    f"Unknown kmeans_plane='{self.kmeans_plane}'. "
+                    "Choose from {'t1_u1', 't1_t2', 'u1_u2'}."
+                )
+            needs_u = self.kmeans_plane in {"t1_u1", "u1_u2"}
+            if needs_u and Y.shape[1] < 2:
+                raise ValueError(
+                    f"search='kmeans' with kmeans_plane='{self.kmeans_plane}' "
+                    "requires multivariate Y (Y.shape[1] >= 2); u-scores are "
+                    "degenerate when Y has a single column. Use kmeans_plane="
+                    "'t1_t2', or search='exhaustive'/'polynomial'."
+                )
+            if self.kmeans_plane == "u1_u2" and (self.n_components_y or 1) < 2:
+                raise ValueError(
+                    "kmeans_plane='u1_u2' requires n_components_y >= 2."
+                )
+            if self.kmeans_plane == "t1_t2" and self.n_components_x < 2:
+                raise ValueError(
+                    "kmeans_plane='t1_t2' requires n_components_x >= 2."
+                )
+        if self.impurity not in {"variance", "variance_u", "slope",
+                                 "kurtosis_u"}:
             raise ValueError(
                 f"Unknown impurity='{self.impurity}'. "
-                "Choose from {'variance', 'slope'}."
+                "Choose from {'variance', 'variance_u', 'slope', "
+                "'kurtosis_u'}."
             )
 
         self._X_train = X.copy() if self.copy else X
