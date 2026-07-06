@@ -441,12 +441,15 @@ class twoblock(
         if self.n_components_y is None:
             self.n_components_y = self.n_components_x
 
+        # rank(X'X) == rank(X), but computed on X directly the SVD is
+        # O(min(n,p)^2 max(n,p)) instead of O(p^3) — orders of magnitude
+        # faster for wide (n << p) data such as spectra.
         assert self.n_components_x <= min(
-            np.linalg.matrix_rank(np.matmul(X.T, X)), n - 1
+            np.linalg.matrix_rank(X), n - 1
         ), "Number of components cannot exceed covariance rank or number of cases"
 
         assert self.n_components_y <= min(
-            np.linalg.matrix_rank(np.matmul(Y.T, Y)), n - 1
+            np.linalg.matrix_rank(Y), n - 1
         ), "Number of components cannot exceed covariance rank or number of cases"
 
         assert self.objective in ("cov", "coskew", "cov+coskew"), \
