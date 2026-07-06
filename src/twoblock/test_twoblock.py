@@ -278,6 +278,55 @@ class TestTwoBlock(unittest.TestCase):
         )
         self.assertRaises(AssertionError, tb.fit, self.Xt, self.Yt)
 
+    def test_coskew_multistart_escapes_local_max(self):
+        """The default multi-start beats the single SVD warm start on a
+        landscape with a covariance-attractive local maximum.
+
+        Column 1 (w_lin) carries the dominant covariance signal plus a
+        mild coskewness of its own, so the SVD-warm-started ascent
+        (n_hopm_starts=1) converges into its basin. Column 0 (z,
+        antithetic, hence covariance-silent) is the global coskewness
+        maximizer; the coordinate starts of the default multi-start
+        find it."""
+        rng = np.random.default_rng(7)
+        n = 1200
+        half = n // 2
+        g = rng.standard_normal(half)
+        z = np.concatenate([g, -g])
+        w_lin = rng.standard_normal(n)
+        X = np.column_stack([z, w_lin, rng.standard_normal((n, 3))])
+        Y = np.column_stack([
+            w_lin + 0.3 * (w_lin ** 2 - 1)
+            + 0.05 * rng.standard_normal(n),
+            (z ** 2 - 1) + 0.05 * rng.standard_normal(n),
+        ])
+
+        def attained_coskew(X, Y, w):
+            """max_b E[(Xs w)^2 (Ys b)] over unit b, on scaled data."""
+            Xs = (X - X.mean(0)) / X.std(0)
+            Ys = (Y - Y.mean(0)) / Y.std(0)
+            t = Xs @ (w / np.linalg.norm(w))
+            return np.linalg.norm(Ys.T @ (t * t) / len(t))
+
+        f = {}
+        w = {}
+        for k in (1, 5):
+            tb = twoblock(
+                n_components_x=1, n_components_y=1, scale="std",
+                objective="coskew", n_hopm_starts=k, verbose=False,
+            )
+            tb.fit(X, Y)
+            wi = tb.x_weights_[:, 0]
+            w[k] = np.abs(wi) / np.linalg.norm(wi)
+            f[k] = attained_coskew(X, Y, wi)
+
+        # single start is trapped by the covariance decoy
+        self.assertGreater(w[1][1], 0.9)
+        # multi-start recovers the global coskewness direction ...
+        self.assertGreater(w[5][0], 0.9)
+        # ... with a strictly better objective
+        self.assertGreater(f[5], f[1] + 0.1)
+
     def test_coskew_recovers_planted_skew_direction(self):
         """'coskew' finds a direction that covariance is blind to.
 

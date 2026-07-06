@@ -123,28 +123,18 @@ def _combined_fixed_point(Ah, u, a0, gamma, n, xp,
     return z
 
 
-def _hopm_rank1(Ah, B0, gamma, xp, max_iter, tol):
+def _hopm_from_start(Ah, B0, gamma, a0, xp, max_iter, tol):
     """
-    Block-symmetric HOPM rank-1 direction for the primary block Ah.
-
-    Maximizes (1-gamma)*E[t*u] + gamma*E[t^2*u] over unit-norm a, b,
-    where t = Ah a (Ah deflated) and u = B0 b (B0 fixed), and returns
-    only a; the secondary vector b is discarded, exactly like the
-    unused SVD factor in the covariance objective.
+    Run the alternating HOPM ascent from the initial direction a0 of
+    the primary block. Returns (a, f) with a unit norm and f the
+    attained objective (1-gamma)*E[t*u] + gamma*E[t^2*u]. The
+    secondary vector b needs no initial value: each sweep opens with
+    its closed-form update given the current a.
     """
     n = Ah.shape[0]
-    # Deterministic warm start: leading singular pair of the
-    # cross-covariance Ah'B0/n (continuous with the gamma=0 SVD path).
-    C = xp.dot(Ah.T, B0) / n
-    uu, _, vt = xp.linalg.svd(C)
-    a = _sign_align(uu[:, 0].reshape((Ah.shape[1],)), xp)
-    b = vt[0, :].reshape((B0.shape[1],))
+    a = a0
     t = xp.dot(Ah, a)
-    u = xp.dot(B0, b)
-    if float(xp.dot(t, u)) < 0:
-        b = -b
-        u = -u
-    f_old = _coskew_objective(t, u, gamma, n, xp)
+    f_old = None
     for _ in range(max_iter):
         # b-update, closed form: the objective is linear in b, so the
         # maximizer is the normalized gradient. This also keeps the
@@ -166,15 +156,59 @@ def _hopm_rank1(Ah, B0, gamma, xp, max_iter, tol):
             a = _combined_fixed_point(Ah, u, a, gamma, n, xp)
         t = xp.dot(Ah, a)
         f_new = _coskew_objective(t, u, gamma, n, xp)
-        if abs(f_new - f_old) <= tol * max(1.0, abs(f_old)):
+        if f_old is not None and \
+                abs(f_new - f_old) <= tol * max(1.0, abs(f_old)):
+            f_old = f_new
             break
         f_old = f_new
+    if f_old is None:
+        # Degenerate at the very first b-update (e.g. zero block).
+        f_old = 0.0
+    return a, f_old
+
+
+def _hopm_rank1(Ah, B0, gamma, xp, max_iter, tol, n_starts):
+    """
+    Block-symmetric HOPM rank-1 direction for the primary block Ah.
+
+    Maximizes (1-gamma)*E[t*u] + gamma*E[t^2*u] over unit-norm a, b,
+    where t = Ah a (Ah deflated) and u = B0 b (B0 fixed), and returns
+    only a; the secondary vector b is discarded, exactly like the
+    unused SVD factor in the covariance objective.
+
+    The alternating ascent is only locally convergent, so it is run
+    from n_starts deterministic initial directions and the best
+    attained objective wins: the leading singular vector of the
+    cross-covariance Ah'B0/n (continuous with the gamma = 0 SVD path),
+    plus coordinate vectors e_j for the n_starts - 1 variables with
+    the highest attainable single-variable objective
+    f(e_j) = max_b f(e_j, b) = ||B0'((1-gamma) x_j + gamma x_j^2)||/n.
+    n_starts = 1 keeps only the SVD warm start (cheapest).
+    """
+    n = Ah.shape[0]
+    p_a = Ah.shape[1]
+    C = xp.dot(Ah.T, B0) / n
+    uu, _, _ = xp.linalg.svd(C)
+    a0 = _sign_align(uu[:, 0].reshape((p_a,)), xp)
+    best_a, best_f = _hopm_from_start(Ah, B0, gamma, a0, xp, max_iter, tol)
+    if n_starts > 1:
+        G = xp.dot(B0.T, (1.0 - gamma) * Ah + gamma * Ah * Ah) / n
+        fstart = to_numpy(xp.sqrt(xp.sum(G * G, axis=0)))
+        order = np.argsort(-fstart, kind="stable")[: n_starts - 1]
+        for j in order:
+            e_j = xp.zeros(p_a, dtype='float64')
+            e_j[int(j)] = 1.0
+            a_j, f_j = _hopm_from_start(
+                Ah, B0, gamma, e_j, xp, max_iter, tol
+            )
+            if f_j > best_f:
+                best_a, best_f = a_j, f_j
     if gamma == 1.0:
         # E[t^2 u] is even in a; pin the sign for reproducibility. For
         # 0 < gamma < 1 the objective is not sign-invariant, so the
         # optimizer's signs are intrinsic and must not be altered.
-        a = _sign_align(a, xp)
-    return a
+        best_a = _sign_align(best_a, xp)
+    return best_a
 
 # Draft version
 
@@ -249,6 +283,16 @@ class twoblock(
         Relative objective-change convergence tolerance of the outer
         HOPM alternation.
 
+    n_hopm_starts : int, min 1, default 5
+        Number of deterministic starting points per latent component
+        for the coskewness-based objectives. The HOPM ascent is only
+        locally convergent; by default it is run from the
+        covariance-SVD warm start plus coordinate-vector starts at the
+        n_hopm_starts - 1 variables with the highest attainable
+        single-variable objective, and the best attained objective
+        wins. Set to 1 (SVD warm start only) when computation time
+        matters.
+
     copy : (def True): boolean,
              whether to copy data into twoblock object.
 
@@ -307,6 +351,7 @@ class twoblock(
         gamma=.5,
         max_hopm_iter=100,
         hopm_tol=1e-9,
+        n_hopm_starts=5,
         verbose=True,
         copy=True,
         gpu=False,
@@ -323,6 +368,7 @@ class twoblock(
         self.gamma = gamma
         self.max_hopm_iter = max_hopm_iter
         self.hopm_tol = hopm_tol
+        self.n_hopm_starts = n_hopm_starts
         self.verbose = verbose
         self.copy = copy
         self.gpu = gpu
@@ -345,7 +391,8 @@ class twoblock(
             u, _, _ = xp.linalg.svd(xp.dot(Ah.T, B0) / n)
             return u[:, 0].reshape((Ah.shape[1],))
         return _hopm_rank1(
-            Ah, B0, gamma_eff, xp, self.max_hopm_iter, self.hopm_tol
+            Ah, B0, gamma_eff, xp, self.max_hopm_iter, self.hopm_tol,
+            int(self.n_hopm_starts)
         )
 
     def fit(self, X, Y):
@@ -400,6 +447,7 @@ class twoblock(
         assert self.objective in ("cov", "coskew", "cov+coskew"), \
             "objective must be one of 'cov', 'coskew', 'cov+coskew'"
         assert 0.0 <= self.gamma <= 1.0, "gamma must lie in [0, 1]"
+        assert self.n_hopm_starts >= 1, "n_hopm_starts must be at least 1"
         gamma_eff = {"cov": 0.0, "coskew": 1.0}.get(
             self.objective, float(self.gamma)
         )
