@@ -14,7 +14,7 @@ __date__ = "2026-05-14"
 
 # The commented lines can be uncommented if IPOPT has been installed independently.
 
-from .twoblock import twoblock
+from .twoblock import twoblock, coskew_hopm
 from .rtb import rtb
 from .crtb import crtb
 from .tbtree import tbtree

@@ -210,6 +210,116 @@ def _hopm_rank1(Ah, B0, gamma, xp, max_iter, tol, n_starts):
         best_a = _sign_align(best_a, xp)
     return best_a
 
+
+def coskew_hopm(X, Y, gamma=1.0, centre="mean", scale="std", n_starts=5,
+                max_iter=100, tol=1e-9):
+    """
+    Rank-1 coskewness decomposition of two data blocks by a matrix-free
+    higher-order power method (HOPM).
+
+    Computes the pair of unit-norm weight vectors (w, v) maximizing
+
+        (1 - gamma) * E[t u] + gamma * E[t^2 u],   t = X w,  u = Y v,
+
+    over the centred (and, by default, autoscaled) blocks. The third-order
+    comoment tensor is never formed: every iteration touches the data only
+    through matrix-vector products, so the cost per sweep is of the same
+    order as one covariance (SVD) step.
+
+    This is the standalone, single-component form of the decomposition that
+    `twoblock(objective='coskew')` and `twoblock(objective='cov+coskew')`
+    apply componentwise with deflation. Use it to inspect a single
+    third-moment direction without fitting a full model.
+
+    Parameters
+    ----------
+    X : array-like of shape (n, p)
+        Primary data block.
+    Y : array-like of shape (n, q)
+        Secondary data block.
+    gamma : float in [0, 1], default 1.0
+        Coskewness weight. gamma = 1 is the pure coskewness objective;
+        gamma = 0 reduces to the covariance objective and reproduces the
+        leading singular pair of the cross-covariance matrix.
+    centre : str, default 'mean'
+        Centring passed to `VersatileScaler` ('mean', 'median', 'l1median').
+    scale : str, default 'std'
+        Scaling passed to `VersatileScaler`. Coskewness mixes third-order
+        moments across variables and is scale dependent, so autoscaling is
+        the default here (unlike in `twoblock`, which defaults to 'None').
+    n_starts : int, min 1, default 5
+        Number of deterministic starting directions. The ascent is only
+        locally convergent; it is run from the covariance-SVD warm start
+        plus coordinate starts at the n_starts - 1 most promising
+        variables, and the best attained objective wins.
+    max_iter : int, default 100
+        Cap on the alternating (w, v) sweeps.
+    tol : float, default 1e-9
+        Relative objective-change convergence tolerance.
+
+    Returns
+    -------
+    w : ndarray of shape (p,)
+        Unit-norm X-block weight vector.
+    v : ndarray of shape (q,)
+        Unit-norm Y-block weight vector.
+    f : float
+        Attained objective value at (w, v).
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> from twoblock import coskew_hopm
+    >>> rng = np.random.default_rng(42)
+    >>> g = rng.standard_normal(500)
+    >>> z = np.concatenate([g, -g])          # cov(z, z**2) = 0 exactly
+    >>> X = np.column_stack([z, rng.standard_normal((1000, 3))])
+    >>> Y = (z ** 2 - 1).reshape(-1, 1)
+    >>> w, v, f = coskew_hopm(X, Y)
+    >>> int(np.argmax(np.abs(w)))            # the planted direction
+    0
+
+    References
+    ----------
+    Serneels, S. (2025), the coskewness-based twoblock decomposition.
+    """
+    X = _check_input(X)
+    Y = _check_input(Y)
+    n, p = X.shape
+    n_y, q = Y.shape
+    if n_y != n:
+        raise ValueError(
+            f"X and Y must have the same number of rows; got {n} and {n_y}."
+        )
+    if not 0.0 <= gamma <= 1.0:
+        raise ValueError(f"gamma must lie in [0, 1]; got {gamma}.")
+    if n_starts < 1:
+        raise ValueError(f"n_starts must be at least 1; got {n_starts}.")
+
+    centring = VersatileScaler(center=centre, scale=scale, trimming=0)
+    X0 = centring.fit_transform(np.asarray(X).astype("float64"))
+    Y0 = centring.fit_transform(np.asarray(Y).astype("float64"))
+    xp, _ = get_array_module(False)
+
+    if gamma == 0.0:
+        # Pure covariance: the HOPM is unnecessary, the SVD is exact.
+        uu, _, vvt = xp.linalg.svd(xp.dot(X0.T, Y0) / n)
+        w = uu[:, 0].reshape((p,))
+        v = vvt[0, :].reshape((q,))
+    else:
+        w = _hopm_rank1(X0, Y0, float(gamma), xp, max_iter, tol,
+                        int(n_starts))
+        # Closed-form partner: the objective is linear in v, so its
+        # maximizer is the normalized gradient. This also pins the sign
+        # that is odd in v, keeping the attained objective non-negative.
+        t = xp.dot(X0, w)
+        g_v = xp.dot(Y0.T, (1.0 - gamma) * t + gamma * t * t) / n
+        nv = float(xp.linalg.norm(g_v))
+        v = g_v / nv if nv >= _HOPM_DEGENERATE_EPS else xp.zeros(q)
+
+    f = _coskew_objective(xp.dot(X0, w), xp.dot(Y0, v), float(gamma), n, xp)
+    return to_numpy(w), to_numpy(v), f
+
 # Draft version
 
 

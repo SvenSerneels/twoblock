@@ -6,7 +6,7 @@ Created on Wed Aug 7 18:17:46 2020
 """
 
 import unittest
-from .twoblock import twoblock
+from .twoblock import twoblock, coskew_hopm
 import pandas as ps
 import numpy as np
 from sklearn.metrics import r2_score
@@ -388,6 +388,71 @@ class TestTwoBlock(unittest.TestCase):
 
         self.assertGreater(np.abs(w["coskew"][0]), 0.9)
         self.assertLess(np.abs(w["cov"][0]), 0.5)
+
+
+class TestCoskewHOPM(unittest.TestCase):
+    """Test the standalone rank-1 coskewness decomposition."""
+
+    @classmethod
+    def setUp(self):
+        rng = np.random.default_rng(42)
+        half = 500
+        g = rng.standard_normal(half)
+        # Antithetic sampling: cov(z, z**2) vanishes exactly, so the
+        # planted direction is invisible to a second-moment criterion.
+        z = np.concatenate([g, -g])
+        n = 2 * half
+        x2 = rng.standard_normal(n)
+        self.X = np.column_stack([z, x2, rng.standard_normal((n, 4))])
+        y = (z ** 2 - 1) + 0.1 * x2 + 0.05 * rng.standard_normal(n)
+        self.Y = y.reshape(-1, 1)
+
+    def test_recovers_planted_skew_direction(self):
+        """Coskewness finds the planted direction covariance cannot see."""
+        w, v, f = coskew_hopm(self.X, self.Y)
+        self.assertEqual(w.shape, (self.X.shape[1],))
+        self.assertEqual(v.shape, (self.Y.shape[1],))
+        self.assertAlmostEqual(float(np.linalg.norm(w)), 1.0, places=8)
+        self.assertAlmostEqual(float(np.linalg.norm(v)), 1.0, places=8)
+        self.assertGreater(np.abs(w[0]), 0.9)
+        self.assertGreater(f, 0.0)
+
+    def test_matches_estimator_first_component(self):
+        """The standalone solver agrees with twoblock's first component."""
+        w, _, _ = coskew_hopm(self.X, self.Y)
+        tb = twoblock(n_components_x=1, n_components_y=1, scale="std",
+                      objective="coskew", verbose=False).fit(self.X, self.Y)
+        w_tb = tb.x_weights_[:, 0]
+        w_tb = w_tb / np.linalg.norm(w_tb)
+        np.testing.assert_allclose(np.abs(w), np.abs(w_tb), atol=1e-6)
+
+    def test_gamma_zero_is_the_covariance_svd(self):
+        """gamma = 0 reduces to the covariance objective exactly."""
+        w, _, _ = coskew_hopm(self.X, self.Y, gamma=0.0)
+        tb = twoblock(n_components_x=1, n_components_y=1, scale="std",
+                      objective="cov", verbose=False).fit(self.X, self.Y)
+        w_tb = tb.x_weights_[:, 0]
+        w_tb = w_tb / np.linalg.norm(w_tb)
+        np.testing.assert_allclose(np.abs(w), np.abs(w_tb), atol=1e-8)
+        # ...and picks the decoy rather than the planted direction.
+        self.assertLess(np.abs(w[0]), 0.5)
+
+    def test_deterministic_and_accepts_dataframes(self):
+        """Repeated calls agree; pandas input matches numpy input."""
+        w1, v1, f1 = coskew_hopm(self.X, self.Y, gamma=0.5)
+        w2, v2, f2 = coskew_hopm(ps.DataFrame(self.X), ps.DataFrame(self.Y),
+                                 gamma=0.5)
+        np.testing.assert_allclose(w1, w2, atol=1e-12)
+        np.testing.assert_allclose(v1, v2, atol=1e-12)
+        self.assertAlmostEqual(f1, f2, places=12)
+
+    def test_invalid_arguments(self):
+        with self.assertRaises(ValueError):
+            coskew_hopm(self.X, self.Y[:10])
+        with self.assertRaises(ValueError):
+            coskew_hopm(self.X, self.Y, gamma=1.5)
+        with self.assertRaises(ValueError):
+            coskew_hopm(self.X, self.Y, n_starts=0)
 
 
 if __name__ == "__main__":
