@@ -8,7 +8,7 @@ Created on Sun Jul 22 12:17:17 2018
 
 __name__ = "twoblock"
 __author__ = "Sven Serneels"
-__license__ = "MIT"
+__license__ = "Prosperity-3.0.0"
 __version__ = "0.5.1"
 __date__ = "2026-05-14"
 
