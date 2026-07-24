@@ -585,6 +585,28 @@ class tbtree(
         Coskewness weight for ``objective='cov+coskew'``; forwarded to
         the base estimator's ``gamma`` (renamed here because tbtree's
         own ``gamma`` is the slope-divergence weight).
+    split_objective : {None, 'cov', 'coskew', 'cov+coskew'}, default None.
+        Objective used to grow (and, at prediction time, route) the tree.
+        When None it inherits ``objective`` (back-compatible). Set it to
+        decouple the *split* criterion from the leaf models — e.g.
+        ``split_objective='coskew'`` finds regime-separating cuts.
+    split_objective_gamma : float or None, default None.
+        Coskewness weight for a ``'cov+coskew'`` split objective; inherits
+        ``objective_gamma`` when None.
+    leaf_objective : {None, 'cov', 'coskew', 'cov+coskew'}, default None.
+        Objective used for the *local leaf prediction models*. When None
+        (the default) each leaf reuses the split-objective model it was grown
+        with — the original coupled behaviour. When set, every leaf's model is
+        refit under this objective *after* the tree is grown, while internal
+        (routing) nodes keep the split objective. The intended combination is
+        a coskewness/combined ``split_objective`` (regime-separating cuts)
+        with ``leaf_objective='cov'`` (plain covariance twoblock leaves that
+        minimise prediction error) — regime-aware routing without the
+        coskewness prediction penalty. Requires ``base='twoblock'``. Leaf
+        components/sparsity reuse each node's existing (CV-)selected settings.
+    leaf_objective_gamma : float or None, default None.
+        Coskewness weight for a ``'cov+coskew'`` leaf objective; inherits
+        ``objective_gamma`` when None.
     n_hopm_starts : int, default 5.
         Multi-start count of the per-node HOPM for the coskewness-based
         objectives; 1 = cheapest single-start.
@@ -645,6 +667,10 @@ class tbtree(
         objective="cov",
         objective_gamma=0.5,
         n_hopm_starts=5,
+        split_objective=None,
+        split_objective_gamma=None,
+        leaf_objective=None,
+        leaf_objective_gamma=None,
         centre="mean",
         scale="None",
         sparse=False,
@@ -676,6 +702,10 @@ class tbtree(
         self.objective = objective
         self.objective_gamma = objective_gamma
         self.n_hopm_starts = n_hopm_starts
+        self.split_objective = split_objective
+        self.split_objective_gamma = split_objective_gamma
+        self.leaf_objective = leaf_objective
+        self.leaf_objective_gamma = leaf_objective_gamma
         self.centre = centre
         self.scale = scale
         self.sparse = sparse
@@ -694,7 +724,28 @@ class tbtree(
 
     # -------------------- internals --------------------
 
-    def _make_base(self, **overrides):
+    def _resolved_split_objective(self):
+        """(objective, gamma) used to grow the splits. ``split_objective``
+        overrides the back-compat ``objective`` when set."""
+        obj = (self.split_objective if self.split_objective is not None
+               else self.objective)
+        gamma = (self.split_objective_gamma
+                 if self.split_objective_gamma is not None
+                 else self.objective_gamma)
+        return obj, gamma
+
+    def _resolved_leaf_objective(self):
+        """(objective, gamma) for the leaf prediction models, or ``(None,
+        None)`` when leaves should reuse the split model (legacy coupled
+        behaviour). Only active when ``leaf_objective`` is set."""
+        if self.leaf_objective is None:
+            return None, None
+        gamma = (self.leaf_objective_gamma
+                 if self.leaf_objective_gamma is not None
+                 else self.objective_gamma)
+        return self.leaf_objective, gamma
+
+    def _make_base(self, objective=None, gamma=None, **overrides):
         if self.base not in _BASE_REGISTRY:
             raise ValueError(
                 f"Unknown base='{self.base}'. Choose from {list(_BASE_REGISTRY)}."
@@ -726,18 +777,22 @@ class tbtree(
             verbose=False,
             copy=True,
         )
+        # Which objective this fit uses: the split objective by default, or an
+        # explicit override (the leaf refit passes the leaf objective here).
+        if objective is None:
+            objective, gamma = self._resolved_split_objective()
         if self.base == "twoblock":
             # Note the rename: tbtree's own `gamma` is the slope-divergence
             # weight, so the combined-objective weight travels as
             # `objective_gamma` and lands on twoblock's `gamma`.
             base_args.update(
-                objective=self.objective,
-                gamma=self.objective_gamma,
+                objective=objective,
+                gamma=gamma,
                 n_hopm_starts=self.n_hopm_starts,
             )
-        elif self.objective != "cov":
+        elif objective != "cov":
             raise ValueError(
-                f"objective='{self.objective}' requires base='twoblock'; "
+                f"objective='{objective}' requires base='twoblock'; "
                 "the robust bases do not support coskewness objectives yet."
             )
         base_args.update(overrides)
@@ -1087,6 +1142,11 @@ class tbtree(
                 "Choose from {'variance', 'variance_u', 'slope', "
                 "'kurtosis_u'}."
             )
+        if self.leaf_objective is not None and self.base != "twoblock":
+            raise ValueError(
+                "leaf_objective requires base='twoblock'; the robust bases do "
+                "not support decoupled leaf objectives yet."
+            )
 
         self._X_train = X.copy() if self.copy else X
         self._Y_train = Y.copy() if self.copy else Y
@@ -1094,6 +1154,7 @@ class tbtree(
         self.tree_ = self._fit_node(X, Y, np.arange(n), depth=0)
 
         self.leaves_ = []
+
         def _walk(node):
             if node.is_leaf_:
                 node.leaf_id_ = len(self.leaves_)
@@ -1105,7 +1166,39 @@ class tbtree(
 
         self.n_leaves_ = len(self.leaves_)
         self.depth_ = max(node.depth_ for node in self.leaves_)
+
+        # Decoupled leaves: the tree above was grown (and is routed) with the
+        # split objective; here we replace each leaf's *prediction* model with
+        # one fit under the leaf objective. Internal-node models are untouched
+        # (routing still uses their split-objective first score).
+        leaf_obj, leaf_gamma = self._resolved_leaf_objective()
+        if leaf_obj is not None:
+            self._refit_leaves(X, Y, leaf_obj, leaf_gamma)
         return self
+
+    def _refit_leaves(self, X, Y, leaf_obj, leaf_gamma):
+        """Refit each leaf's local model under ``leaf_obj`` (with weight
+        ``leaf_gamma`` for the combined objective), reusing that leaf's
+        CV-selected component/sparsity choices. A leaf keeps its original
+        split-objective model if the refit is degenerate (fit error, or an
+        empty sparse selection)."""
+        for lf in self.leaves_:
+            if lf.model_ is None or len(lf.members_) - 1 < 1:
+                continue
+            Xs, Ys = X[lf.members_], Y[lf.members_]
+            overrides = dict(lf.cv_overrides_)      # {} when cv is off
+            try:
+                m = self._make_base(objective=leaf_obj, gamma=leaf_gamma,
+                                    **overrides)
+                m.fit(Xs, Ys)
+            except (AssertionError, ValueError):
+                continue
+            m = self._scrub_nan_coef(m, Xs, Ys)
+            if self.sparse:
+                indret = getattr(m, "x_indret_", None)
+                if indret is not None and len(indret) == 0:
+                    continue
+            lf.model_ = m
 
     def predict(self, Xn):
         n, p, Xn = _predict_check_input(Xn)

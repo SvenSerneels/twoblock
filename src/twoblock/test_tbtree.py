@@ -363,8 +363,8 @@ class TestTBTree(unittest.TestCase):
         self.assertEqual(tree.n_leaves_, 2)
         labels = tree.apply(X)
         purities = []
-        for l in np.unique(labels):
-            sel = labels == l
+        for lab in np.unique(labels):
+            sel = labels == lab
             purities.append(max((mask[sel] == 0).sum(), (mask[sel] == 1).sum())
                             / sel.sum())
         self.assertGreater(min(purities), 0.95)
@@ -516,6 +516,39 @@ class TestTBTree(unittest.TestCase):
         np.testing.assert_array_equal(
             t_default.predict(self.Xv), t_cov.predict(self.Xv)
         )
+
+    def test_leaf_objective_none_is_coupled(self):
+        """leaf_objective=None leaves the coupled behaviour bit-identical."""
+        kw = dict(n_components_x=2, max_depth=2, n_min=3, scale="std",
+                  objective="coskew", n_hopm_starts=3, verbose=False)
+        coupled = tbtree(**kw).fit(self.Xt, self.Yt)
+        explicit = tbtree(leaf_objective=None, **kw).fit(self.Xt, self.Yt)
+        np.testing.assert_array_equal(
+            coupled.predict(self.Xv), explicit.predict(self.Xv)
+        )
+
+    def test_decoupled_split_and_leaf_objectives(self):
+        """Coskew split + cov leaves: tree fits, leaves carry the leaf
+        objective, routing is inherited from the split objective."""
+        for split in ("coskew", "cov+coskew"):
+            tree = tbtree(
+                n_components_x=2, max_depth=2, n_min=3, scale="std",
+                split_objective=split, leaf_objective="cov",
+                n_hopm_starts=3, verbose=False,
+            ).fit(self.Xt, self.Yt)
+            # every fitted leaf model is a plain covariance twoblock
+            for lf in tree.leaves_:
+                if lf.model_ is not None:
+                    self.assertEqual(lf.model_.objective, "cov")
+            yp = tree.predict(self.Xv)
+            self.assertEqual(yp.shape, self.Yv.shape)
+            self.assertTrue(np.isfinite(yp).all())
+
+    def test_leaf_objective_requires_twoblock_base(self):
+        """Decoupled leaf objective is rejected for the robust bases."""
+        tree = tbtree(base="rtb", leaf_objective="cov", verbose=False)
+        with self.assertRaises(ValueError):
+            tree.fit(self.Xt, self.Yt)
 
 
 if __name__ == "__main__":
