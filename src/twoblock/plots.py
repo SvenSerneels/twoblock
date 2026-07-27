@@ -280,3 +280,249 @@ def spadimo_contributions(contributions, feature_names=None,
         template="simple_white",
     )
     return fig
+
+
+# ---------------------------------------------------------------------------
+# tbtree visualisations
+# ---------------------------------------------------------------------------
+
+def _tbtree_layout(tree):
+    """Assign x-coordinates for a SIMCA-style dendrogram.
+
+    Leaves get unit-spaced x-positions in left-to-right order; internal nodes
+    sit at the midpoint of their two children. y-coordinates are
+    ``merge_height_`` for internal nodes and 0 for leaves.
+    """
+    pos = {}                                    # id(node) -> (x, y)
+
+    def _walk(node, leaf_counter):
+        if node.is_leaf_:
+            x = float(leaf_counter[0])
+            leaf_counter[0] += 1
+            pos[id(node)] = (x, 0.0)
+            return x
+        xl = _walk(node.left_, leaf_counter)
+        xr = _walk(node.right_, leaf_counter)
+        x = 0.5 * (xl + xr)
+        pos[id(node)] = (x, float(node.merge_height_))
+        return x
+
+    _walk(tree.tree_, [0])
+    return pos
+
+
+def tbtree_dendrogram(tree, title=None):
+    """Dendrogram of a fitted ``tbtree``.
+
+    Internal nodes draw at ``y = merge_height_`` (which equals the split
+    cost); leaves at ``y = 0``. Hover text shows training-set membership.
+
+    Parameters
+    ----------
+    tree : fitted ``tbtree`` instance.
+    title : str, optional.
+    """
+    pos = _tbtree_layout(tree)
+
+    line_x, line_y = [], []
+    leaf_x, leaf_y, leaf_text = [], [], []
+    node_x, node_y, node_text = [], [], []
+
+    def _walk(node):
+        x, y = pos[id(node)]
+        if node.is_leaf_:
+            leaf_x.append(x)
+            leaf_y.append(y)
+            leaf_text.append(
+                f"leaf {node.leaf_id_}<br>n_train = {len(node.members_)}"
+            )
+            return
+        xl, yl = pos[id(node.left_)]
+        xr, yr = pos[id(node.right_)]
+        # left vertical
+        line_x.extend([xl, xl, None])
+        line_y.extend([yl, y,  None])
+        # horizontal connector
+        line_x.extend([xl, xr, None])
+        line_y.extend([y,  y,  None])
+        # right vertical
+        line_x.extend([xr, xr, None])
+        line_y.extend([yr, y,  None])
+        node_x.append(x)
+        node_y.append(y)
+        node_text.append(
+            f"depth = {node.depth_}<br>"
+            f"n = {len(node.members_)}<br>"
+            f"cost = {node.cost_:.4f}<br>"
+            f"t1 cut = {node.t1_threshold_:.4f}"
+        )
+        _walk(node.left_)
+        _walk(node.right_)
+
+    _walk(tree.tree_)
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=line_x, y=line_y, mode="lines",
+        line=dict(color="steelblue", width=2),
+        hoverinfo="skip", showlegend=False,
+    ))
+    fig.add_trace(go.Scatter(
+        x=leaf_x, y=leaf_y, mode="markers+text",
+        marker=dict(color="steelblue", size=10),
+        text=[f"L{i}" for i in range(len(leaf_x))],
+        textposition="bottom center",
+        hovertext=leaf_text, hoverinfo="text",
+        name="leaf",
+    ))
+    if node_x:
+        fig.add_trace(go.Scatter(
+            x=node_x, y=node_y, mode="markers",
+            marker=dict(color="crimson", size=8, symbol="square"),
+            hovertext=node_text, hoverinfo="text",
+            name="split",
+        ))
+
+    fig.update_layout(
+        title=title or "tbtree dendrogram",
+        xaxis=dict(title="leaves (left-to-right)", showticklabels=False),
+        yaxis_title="merge height (split cost)",
+        height=_DEFAULT_HEIGHT,
+        template="simple_white",
+    )
+    return fig
+
+
+def tbtree_score_scatter(tree, X=None, comp_x=0, comp_y=1, title=None):
+    """Root-model latent-score scatter coloured by leaf assignment.
+
+    Useful for inspecting how the tree partitions the score space (paper
+    Figs. 5 / 7). When ``X`` is omitted, plots the training rows.
+
+    Parameters
+    ----------
+    tree : fitted ``tbtree`` instance.
+    X : optional array-like of shape (n_new, p). Rows are routed by
+        ``tree.apply(X)`` and projected onto the *root* model's scores.
+    comp_x, comp_y : int. Component indices on the root model.
+    """
+    root = tree.tree_.model_
+    if root is None or not hasattr(root, "x_weights_"):
+        raise ValueError("Root model is unavailable; cannot plot score scatter.")
+
+    if X is None:
+        Xn = tree._X_train
+        leaf_ids = np.empty(Xn.shape[0], dtype=np.int64)
+        for leaf in tree.leaves_:
+            leaf_ids[leaf.members_] = leaf.leaf_id_
+    else:
+        Xn = np.asarray(X)
+        leaf_ids = tree.apply(Xn)
+
+    if hasattr(root, "transform"):
+        T = np.asarray(root.transform(Xn))
+    else:
+        from ._preproc_utilities import scale_data
+        T = np.asarray(scale_data(Xn, root.x_loc_, root.x_sca_)) @ \
+            np.asarray(root.x_weights_)
+
+    one_dim = T.shape[1] == 1
+    if T.shape[1] <= max(comp_x, comp_y) and not one_dim:
+        raise ValueError(
+            f"Root model has only {T.shape[1]} components; "
+            f"cannot plot comp_x={comp_x}, comp_y={comp_y}."
+        )
+
+    fig = go.Figure()
+    palette = [
+        "steelblue", "crimson", "seagreen", "darkorange", "purple",
+        "teal", "goldenrod", "slategray", "deeppink", "olive",
+        "navy", "tomato", "darkgreen", "saddlebrown", "darkmagenta",
+    ]
+    rng = np.random.default_rng(0)
+    for lid in range(tree.n_leaves_):
+        sel = leaf_ids == lid
+        if not sel.any():
+            continue
+        n_train = len(tree.leaves_[lid].members_)
+        if one_dim:
+            xv = T[sel, 0]
+            yv = lid + 0.15 * rng.standard_normal(int(sel.sum()))
+        else:
+            xv = T[sel, comp_x]
+            yv = T[sel, comp_y]
+        fig.add_trace(go.Scatter(
+            x=xv, y=yv, mode="markers",
+            marker=dict(color=palette[lid % len(palette)], size=8, opacity=0.8),
+            name=f"L{lid} (n_train={n_train})",
+        ))
+
+    fig.update_layout(
+        title=title or "Root-model scores coloured by leaf",
+        xaxis_title=f"t{comp_x + 1}",
+        yaxis_title=("leaf id (jittered)" if one_dim
+                     else f"t{comp_y + 1}"),
+        height=_DEFAULT_HEIGHT,
+        template="simple_white",
+    )
+    return fig
+
+
+def tbtree_leaf_pred_vs_obs(tree, X, Y, response_idx=0, response_names=None,
+                            title=None):
+    """Per-leaf observed-vs-predicted scatter for one Y column.
+
+    One trace per leaf, all plotted together against a shared y=x reference
+    line. Reproduces the spirit of paper Figs. 6/7 in a single panel.
+
+    Parameters
+    ----------
+    tree : fitted ``tbtree`` instance.
+    X, Y : array-like; held-out (or training) rows to evaluate the leaves on.
+    response_idx : int, default 0. Which Y column to plot.
+    response_names : list of str, optional.
+    """
+    Xn = np.asarray(X)
+    Yn = _as_2d(np.asarray(Y))
+    if response_idx >= Yn.shape[1]:
+        raise ValueError(
+            f"response_idx={response_idx} out of range for Y with "
+            f"{Yn.shape[1]} columns."
+        )
+    yp = np.asarray(tree.predict(Xn))
+    leaf_ids = tree.apply(Xn)
+
+    rname = _response_labels(response_names, Yn.shape[1])[response_idx]
+
+    fig = go.Figure()
+    palette = [
+        "steelblue", "crimson", "seagreen", "darkorange", "purple",
+        "teal", "goldenrod", "slategray", "deeppink", "olive",
+        "navy", "tomato", "darkgreen", "saddlebrown", "darkmagenta",
+    ]
+    for lid in range(tree.n_leaves_):
+        sel = leaf_ids == lid
+        if not sel.any():
+            continue
+        fig.add_trace(go.Scatter(
+            x=Yn[sel, response_idx], y=yp[sel, response_idx], mode="markers",
+            marker=dict(color=palette[lid % len(palette)], size=8, opacity=0.8),
+            name=f"L{lid} (n={int(sel.sum())})",
+        ))
+
+    lo = float(min(Yn[:, response_idx].min(), yp[:, response_idx].min()))
+    hi = float(max(Yn[:, response_idx].max(), yp[:, response_idx].max()))
+    fig.add_trace(go.Scatter(
+        x=[lo, hi], y=[lo, hi], mode="lines",
+        line=dict(color="grey", dash="dash"),
+        showlegend=False, hoverinfo="skip",
+    ))
+
+    fig.update_layout(
+        title=title or f"Per-leaf predicted vs observed: {rname}",
+        xaxis_title=f"observed {rname}",
+        yaxis_title=f"predicted {rname}",
+        height=_DEFAULT_HEIGHT,
+        template="simple_white",
+    )
+    return fig

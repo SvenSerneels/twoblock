@@ -5,7 +5,7 @@ Created on Sat Dec 21 10:55:24 2019
 
 Set of help functions for robust centring and scaling 
 
-@author: Sven Serneels, Ponalytics
+@author: Sven Serneels, Snow Stallion AI
 """
 
 import numpy as np

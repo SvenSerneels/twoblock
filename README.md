@@ -9,6 +9,8 @@ The robust version (`rtb`) extends twoblock with iterative M-estimation reweight
 
 The cellwise robust version (`crtb`) extends `rtb` with per-cell outlier weighting for both X and Y blocks, using SPADIMO to identify contaminated cells within flagged observations [4].
 
+The twoblock clustering tree (`tbtree`) is a deterministic, shallow, interpretable top-down regression tree for multivariate Y that fits a local (dense or sparse) twoblock model at every node and leaf [7]. It ships with a novel coskewness-based twoblock decomposition, computed by a matrix-free higher-order power method (`coskew_hopm`) that never forms the third-order comoment tensor; a coskewness split isolates regime structure a covariance split cannot see.
+
 The diagnostic tool `spadimo` (SPArse DIrections of Maximal Outlyingness) identifies which variables contribute most to making an observation an outlier [5].
 
 The `crm` (Cellwise Robust M-regression) method detects and handles cellwise outliers - individual contaminated cells in the data matrix rather than entire rows [6].
@@ -239,9 +241,53 @@ Key attributes:
 - `caseweights_`: Case weights from M-estimation
 - `ddc_outliers_`: Cellwise outliers from DDC initialization (if `start_cellwise=True`)
 
+### tbtree — Twoblock clustering tree
+
+```python
+from twoblock import tbtree
+
+# Grow a shallow tree, fitting a covariance twoblock model at each leaf.
+t = tbtree(n_components_x=5, n_components_y=2, max_depth=4, n_min=40,
+           scale='std', cv=5, cv_tol=0.01).fit(X, Y)
+y_hat = t.predict(Xnew)
+
+# Inspect the tree
+t.n_leaves_        # number of leaves
+t.depth_           # tree depth
+t.leaves_          # list of leaf nodes, each carrying a local twoblock model
+t.apply(X)         # leaf index each row is routed to
+
+# The recommended (and paper-default) regime-discovery configuration decouples
+# the split and leaf objectives: grow and route the tree with a coskewness (or
+# combined) split that separates regimes, then refit each leaf under the plain
+# covariance objective so the local regressions stay sharp.
+t = tbtree(n_components_x=5, n_components_y=2, max_depth=4, n_min=40,
+           scale='std', split_objective='coskew', leaf_objective='cov').fit(X, Y)
+```
+
+Key parameters:
+- `split_objective` / `leaf_objective`: decouple the growth/routing objective from the leaf prediction models (`'cov'`, `'coskew'`, `'cov+coskew'`); when both are `None` (default) the leaves reuse the split model
+- `search`: cut-search heuristic (`'exhaustive'`, `'polynomial'`, `'kmeans'`)
+- `impurity`: split criterion (`'variance'`, `'variance_u'`, `'slope'`, `'kurtosis_u'`)
+- `cv` / `cv_tol`: per-node cross-validation and the split-termination gate
+- `max_depth`, `n_min`: stopping rules
+- `sparse`, `eta_x`, `eta_y`: sparse twoblock leaf models
+
+### coskew_hopm — Standalone coskewness decomposition
+
+```python
+from twoblock import coskew_hopm
+
+# Rank-1 third-moment direction: maximizes (1-gamma)*E[t*u] + gamma*E[t^2*u]
+# over unit-norm weights, matrix-free (no comoment tensor is ever formed).
+w, v, f = coskew_hopm(X, Y, gamma=1.0, scale='std')
+# w, v: unit-norm X- and Y-block weight vectors; f: attained objective.
+# gamma=0 reduces to the covariance objective (the SVD of X'Y/n).
+```
+
 ### plots — Plotly diagnostic builders
 
-`twoblock.plots` provides a small set of `plotly`-based builders that accept plain numpy arrays (e.g. `est.x_scores_`, `est.coef_`, `est.caseweights_`) and return a `plotly.graph_objects.Figure`. Because the API is array-first, the same builders work with any fitted twoblock estimator and with sklearn's `PLSRegression`.
+`twoblock.plots` provides a small set of `plotly`-based builders that accept plain numpy arrays (e.g. `est.x_scores_`, `est.coef_`, `est.caseweights_`) and return a `plotly.graph_objects.Figure`. Because the API is array-first, the same builders work with any fitted twoblock estimator and with sklearn's `PLSRegression`. Three tree-aware builders — `tbtree_dendrogram`, `tbtree_score_scatter` and `tbtree_leaf_pred_vs_obs` — take a fitted `tbtree` directly.
 
 Install the optional dependency:
 
@@ -292,6 +338,10 @@ Example notebooks are provided in the [`examples/`](examples/) folder:
 - `crm_simulation.ipynb` — CRM simulation under cellwise contamination with normal and Cauchy noise
 - `cookie_example_crtb.ipynb`, `gas_turbine_example_crtb.ipynb`, `voc_example_crtb.ipynb` — CRTB applied to real datasets
 - `simulation_crtb.py` — CRTB simulation study under cellwise contamination
+- `coskew_example.ipynb` — Coskewness twoblock recovering a planted-skew direction covariance cannot see
+- `simulation_tbtree.ipynb` — tbtree on a four-regime latent-variable mixture, with coskewness objectives
+- `energy_efficiency_example_tbtree.ipynb` — UCI energy-efficiency benchmark: tbtree vs flat twoblock vs sklearn
+- `gas_turbine_example_tbtree.ipynb` — Gas turbine CO/NOx emissions under regime drift, decoupled tbtree
 
 ## References
 
@@ -317,3 +367,15 @@ Example notebooks are provided in the [`examples/`](examples/) folder:
 [6] P. Filzmoser, S. Höppner, I. Ortner, S. Serneels, T. Verdonck. ["Cellwise Robust
     M regression."](https://doi.org/10.1016/j.csda.2020.106944) Computational
     Statistics & Data Analysis 147 (2020): 106944.
+
+[7] S. Serneels. "The Twoblock Clustering Tree." (2026, submitted to
+    Advances in Data Analysis and Classification).
+
+## License
+
+`twoblock` is licensed under the [Prosperity Public License 3.0.0](LICENSE): it is
+**free for noncommercial use** and offers a **thirty-day trial for commercial use**.
+Noncommercial use includes research, personal study, and use by educational,
+charitable, public-research, and government institutions. For commercial use beyond
+the trial period, contact the author. This is a source-available, noncommercial
+license and is **not** OSI-approved / not open source.

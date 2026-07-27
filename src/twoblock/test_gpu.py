@@ -83,6 +83,26 @@ class TestTwoBlockGPU(unittest.TestCase):
         np.testing.assert_allclose(tb_gpu.coef_, tb_cpu.coef_, rtol=1e-5)
         np.testing.assert_array_equal(tb_gpu.x_indret_, tb_cpu.x_indret_)
 
+    def test_fit_coskew_gpu(self):
+        """GPU coskew fit produces numpy outputs matching CPU."""
+        from .twoblock import twoblock
+
+        tb_gpu = twoblock(
+            n_components_x=5, n_components_y=2, scale="std",
+            objective="coskew", verbose=False, gpu=True
+        )
+        tb_gpu.fit(self.Xt, self.Yt)
+
+        tb_cpu = twoblock(
+            n_components_x=5, n_components_y=2, scale="std",
+            objective="coskew", verbose=False, gpu=False
+        )
+        tb_cpu.fit(self.Xt, self.Yt)
+
+        self.assertIsInstance(tb_gpu.coef_, np.ndarray)
+        self.assertIsInstance(tb_gpu.x_weights_, np.ndarray)
+        np.testing.assert_allclose(tb_gpu.coef_, tb_cpu.coef_, rtol=1e-5)
+
     def test_predict_gpu(self):
         """Predict works after GPU fit (uses numpy internally)."""
         from .twoblock import twoblock

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# @author: Sven Serneels, Ponalytics
+# @author: Sven Serneels, Snow Stallion AI
 # Created on Sun Feb 4 2018
 # Updated on Sun Dec 16 2018
 # Refactored on Sat Dec 21 2019

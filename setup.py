@@ -3,7 +3,7 @@
 """
 Created on Sun Jul 22 12:18:53 2018
 
-@author: Sven serneels, Ponalytics
+@author: Sven serneels, Snow Stallion AI
 """
 
 from setuptools import setup, find_packages
@@ -45,9 +45,13 @@ setup(
     long_description=readme,
     long_description_content_type="text/markdown",
     url="https://github.com/SvenSerneels/twoblock",
+    license=__license__,
     classifiers=[
         "Programming Language :: Python :: 3",
-        "License :: OSI Approved :: MIT License",
+        # Prosperity Public License 3.0.0 is a noncommercial (source-available)
+        # license, not OSI-approved, so the generic proprietary classifier
+        # applies rather than an OSI one.
+        "License :: Other/Proprietary License",
         "Operating System :: OS Independent",
     ],
     packages=find_packages("src"),  # include all packages under src
