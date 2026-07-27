@@ -368,8 +368,7 @@ Example notebooks are provided in the [`examples/`](examples/) folder:
     M regression."](https://doi.org/10.1016/j.csda.2020.106944) Computational
     Statistics & Data Analysis 147 (2020): 106944.
 
-[7] S. Serneels. "The Twoblock Clustering Tree." (2026, submitted to
-    Advances in Data Analysis and Classification).
+[7] S. Serneels. ["Twoblock clustering trees with coskewness-based dimension reduction: recovering piecewise multivariate linear regimes"](https://arxiv.org/pdf/2607.20760) (2026, submitted). Preprint available at arXiv.org,  arXiv: 2607.20760.
 
 ## License
 
