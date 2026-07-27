@@ -3,7 +3,7 @@
 """
 Created on Sun Jul 22 12:17:17 2018
 
-@author: Sven Serneels, Ponalytics
+@author: Sven Serneels, Snow Stallion AI
 """
 
 __name__ = "twoblock"

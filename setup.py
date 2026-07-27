@@ -3,7 +3,7 @@
 """
 Created on Sun Jul 22 12:18:53 2018
 
-@author: Sven serneels, Ponalytics
+@author: Sven serneels, Snow Stallion AI
 """
 
 from setuptools import setup, find_packages

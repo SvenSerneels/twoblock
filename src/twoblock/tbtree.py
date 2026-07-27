@@ -8,7 +8,7 @@ Analogue of PLS-Trees (Eriksson, Trygg & Wold, J. Chemometrics 23:569-580,
 sorted first X-score `t1` at the cut that minimises a weighted combination of
 Y-variance, t-variance and a balance penalty.
 
-Author: Sven Serneels, Ponalytics
+Author: Sven Serneels, Snow Stallion AI
 """
 
 from __future__ import annotations
