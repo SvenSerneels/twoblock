@@ -550,6 +550,21 @@ class TestTBTree(unittest.TestCase):
         with self.assertRaises(ValueError):
             tree.fit(self.Xt, self.Yt)
 
+    def test_standardize_forwarded_and_fits(self):
+        """standardize reaches every per-node base estimator and the
+        standardized coskew tree fits and predicts."""
+        tree = tbtree(
+            n_components_x=2, max_depth=2, n_min=3, scale="std",
+            objective="coskew", standardize=True, verbose=False,
+        )
+        self.assertTrue(tree._make_base().standardize)
+        self.assertFalse(tbtree(verbose=False)._make_base().standardize)
+        tree.fit(self.Xt, self.Yt)
+        self.assertGreaterEqual(tree.n_leaves_, 1)
+        yp = tree.predict(self.Xv)
+        self.assertEqual(yp.shape, self.Yv.shape)
+        self.assertTrue(np.isfinite(yp).all())
+
 
 if __name__ == "__main__":
     unittest.main()

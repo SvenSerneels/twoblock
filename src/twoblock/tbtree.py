@@ -585,6 +585,17 @@ class tbtree(
         Coskewness weight for ``objective='cov+coskew'``; forwarded to
         the base estimator's ``gamma`` (renamed here because tbtree's
         own ``gamma`` is the slope-divergence weight).
+    standardize : bool, default False.
+        Score standardization for the coskewness-based objectives,
+        forwarded to every per-node base estimator (requires
+        ``base='twoblock'``). When True each extraction maximizes the
+        scale-invariant criterion E[t^2 u] / (Var(t) sqrt(Var(u)))
+        (correlation replacing covariance in the combined objective),
+        solved on regularized-whitened per-node blocks; the population
+        maximizer is then the Fisher/LDA discriminant direction
+        Sigma^{-1} delta of the regime mean shift rather than the raw
+        shift delta. Applies to split, routing and leaf fits alike.
+        Ignored for ``objective='cov'``.
     split_objective : {None, 'cov', 'coskew', 'cov+coskew'}, default None.
         Objective used to grow (and, at prediction time, route) the tree.
         When None it inherits ``objective`` (back-compatible). Set it to
@@ -666,6 +677,7 @@ class tbtree(
         kmeans_plane="t1_u1",
         objective="cov",
         objective_gamma=0.5,
+        standardize=False,
         n_hopm_starts=5,
         split_objective=None,
         split_objective_gamma=None,
@@ -701,6 +713,7 @@ class tbtree(
         self.kmeans_plane = kmeans_plane
         self.objective = objective
         self.objective_gamma = objective_gamma
+        self.standardize = standardize
         self.n_hopm_starts = n_hopm_starts
         self.split_objective = split_objective
         self.split_objective_gamma = split_objective_gamma
@@ -757,7 +770,7 @@ class tbtree(
             "sparse", "eta_x", "eta_y", "verbose", "copy",
         }
         if self.base == "twoblock":
-            owned |= {"objective", "gamma", "n_hopm_starts"}
+            owned |= {"objective", "gamma", "standardize", "n_hopm_starts"}
         collisions = owned.intersection(kwargs)
         if collisions:
             warnings.warn(
@@ -788,6 +801,7 @@ class tbtree(
             base_args.update(
                 objective=objective,
                 gamma=gamma,
+                standardize=self.standardize,
                 n_hopm_starts=self.n_hopm_starts,
             )
         elif objective != "cov":
