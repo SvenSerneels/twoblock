@@ -275,7 +275,8 @@ def coskew_hopm(X, Y, gamma=1.0, centre="mean", scale="std", n_starts=5,
         gamma = 0 reduces to the covariance objective and reproduces the
         leading singular pair of the cross-covariance matrix.
     centre : str, default 'mean'
-        Centring passed to `VersatileScaler` ('mean', 'median', 'l1median').
+        Centring passed to `VersatileScaler` ('mean', 'median', 'l1median',
+        'l1median_fast').
     scale : str, default 'std'
         Scaling passed to `VersatileScaler`. Coskewness mixes third-order
         moments across variables and is scale dependent, so autoscaling is
@@ -419,7 +420,8 @@ class twoblock(
                 to print intermediate set of columns retained
 
     centre : str,
-                type of centring (`'mean'` [recommended], `'median'` or `'l1median'`),
+                type of centring (`'mean'` [recommended], `'median'`,
+                `'l1median'` or `'l1median_fast'`),
 
     scale : str,
              type of scaling ('std','mad' or 'None')

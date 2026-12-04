@@ -198,6 +198,48 @@ def l1median(X, **kwargs):
         return _l1median(X, x0, **kwargs).x
 
 
+def l1median_fast(X, trimming=0, tol=1e-12, maxit=10000, **kwargs):
+    """
+    Spatial (L1) median by the modified Weiszfeld algorithm of Vardi and
+    Zhang (2000, PNAS 97:1423-1426), which stays well defined when an
+    iterate coincides with a data point.
+
+    Computes the same estimator as `l1median`, argmin_mu sum_i ||x_i - mu||,
+    but by a fixed-point iteration instead of SLSQP, which is much faster
+    and has predictable run time on wide blocks (e.g. spectra). Pass
+    centre='l1median_fast' to `VersatileScaler`, `twoblock`, `rtb` or
+    `crtb`.
+    Inputs:
+        X: data matrix
+        trimming: accepted for interface compatibility, not used
+        tol: relative convergence tolerance on the iterates
+        maxit: maximum number of iterations
+    Outputs:
+        mu: location estimate (column-wise median when X has one column)
+    """
+    X = np.asarray(X, dtype=float)
+    if X.ndim == 1 or X.shape[1] < 2:
+        return median(X)
+    mu = np.median(X, axis=0)
+    for _ in range(maxit):
+        D = X - mu
+        d = np.sqrt(np.einsum("ij,ij->i", D, D))
+        at = d < 1e-12
+        if at.all():
+            return mu
+        w = 1.0 / d[~at]
+        T = (w[:, None] * X[~at]).sum(0) / w.sum()
+        if at.any():
+            # Vardi-Zhang step when mu coincides with a data point
+            r = np.linalg.norm((w[:, None] * (X[~at] - mu)).sum(0))
+            gamma = min(1.0, at.sum() / r) if r > 0 else 1.0
+            T = (1 - gamma) * T + gamma * mu
+        if np.linalg.norm(T - mu) <= tol * max(1.0, np.linalg.norm(mu)):
+            return T
+        mu = T
+    return mu
+
+
 def kstepLTS(X, maxit=5, tol=1e-10, **kwargs):
     """
     Computes the K-step LTS estimator of location

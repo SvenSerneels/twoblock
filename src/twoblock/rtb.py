@@ -80,7 +80,10 @@ class rtb(
         (e.g. 0.999, only relevant if fun='Hampel')
 
     centre : str,
-        Type of centring ('mean', 'median', 'l1median' or 'kstepLTS')
+        Type of centring ('mean', 'median', 'l1median', 'l1median_fast'
+        or 'kstepLTS'). 'l1median_fast' computes the same spatial median as
+        'l1median' by a modified Weiszfeld iteration, which is much faster
+        on wide blocks.
 
     scale : str,
         Type of scaling ('std', 'mad', 'scaleTau2' or 'None')

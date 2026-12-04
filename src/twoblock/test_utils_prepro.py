@@ -18,7 +18,7 @@ from ._preproc_utilities import (
     _handle_zeros_in_scale, _check_trimming,
     mad, median, mean, std,
     _euclidnorm, _diffmat_objective, _l1m_objective, _l1m_jacobian,
-    l1median, kstepLTS, scaleTau2, scale_data,
+    l1median, l1median_fast, kstepLTS, scaleTau2, scale_data,
 )
 from .prepro import VersatileScaler, versatile_scale
 
@@ -265,6 +265,40 @@ class TestPreprocUtilities(unittest.TestCase):
     def test_l1median_matrix_input(self):
         m = l1median(np.matrix(self.X))
         self.assertEqual(len(m), 5)
+
+    def test_l1median_fast_matches_l1median(self):
+        # Same estimator; SLSQP can stop marginally short of the minimum,
+        # so compare the attained objective and the location loosely.
+        a, b = l1median(self.X), l1median_fast(self.X)
+        obj = lambda m: np.sum(np.linalg.norm(self.X - m, axis=1))
+        self.assertLessEqual(obj(b), obj(a) + 1e-10)
+        np.testing.assert_allclose(b, a, atol=1e-4)
+
+    def test_l1median_fast_1d_and_matrix_input(self):
+        self.assertEqual(len(l1median_fast(self.X[:, 0:1])), 1)
+        np.testing.assert_allclose(l1median_fast(np.matrix(self.X)),
+                                   l1median_fast(self.X))
+
+    def test_l1median_fast_iterate_at_data_point(self):
+        # The coordinate-wise median start is a data point here, so the
+        # Vardi-Zhang step is needed; the result must still be optimal.
+        X = np.array([[0., 0.], [1., 0.], [0., 1.], [-1., 0.], [0., -1.],
+                      [5., 5.]])
+        m = l1median_fast(X)
+        self.assertTrue(np.isfinite(m).all())
+        obj = lambda a: np.sum(np.linalg.norm(X - a, axis=1))
+        for step in ([1e-3, 0], [0, 1e-3], [-1e-3, 0], [0, -1e-3]):
+            self.assertLessEqual(obj(m), obj(m + np.array(step)) + 1e-12)
+
+    def test_l1median_fast_identical_rows(self):
+        X = np.ones((10, 3))
+        np.testing.assert_allclose(l1median_fast(X), np.ones(3))
+
+    def test_versatile_scaler_l1median_fast(self):
+        vs = VersatileScaler(center='l1median_fast', scale='mad')
+        Xs = vs.fit_transform(self.X)
+        self.assertEqual(Xs.shape, self.X.shape)
+        np.testing.assert_allclose(vs.col_loc_, l1median_fast(self.X))
 
     def test_kstepLTS(self):
         m = kstepLTS(self.X)

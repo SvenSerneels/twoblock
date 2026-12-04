@@ -243,5 +243,19 @@ class TestRTB(unittest.TestCase):
         )
 
 
+    def test_centre_l1median_fast(self):
+        """centre='l1median_fast' reproduces centre='l1median'."""
+        r_fast = rtb(n_components_x=5, n_components_y=2,
+                     centre="l1median_fast", verbose=False)
+        r_slsqp = rtb(n_components_x=5, n_components_y=2,
+                      centre="l1median", verbose=False)
+        r_fast.fit(self.Xt, self.Yt)
+        r_slsqp.fit(self.Xt, self.Yt)
+        np.testing.assert_allclose(r_fast.coef_, r_slsqp.coef_,
+                                   rtol=1e-6, atol=1e-9)
+        yp = r_fast.predict(self.Xv)
+        self.assertTrue(np.isfinite(yp).all())
+
+
 if __name__ == "__main__":
     unittest.main()
