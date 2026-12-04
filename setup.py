@@ -67,5 +67,7 @@ setup(
         "gpu": ["cupy-cuda12x>=14.0"],
         "robpca": ["robpy"],  # For n <= p case in spadimo
         "plots": ["plotly>=5"],  # Plotly builders in twoblock.plots
+        "docs": ["sphinx>=7.4,<8", "furo>=2024.8.6", "myst-nb>=1.1",
+                 "sphinx-copybutton>=0.5"],  # Sphinx documentation
     },
 )

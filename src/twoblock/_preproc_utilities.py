@@ -209,13 +209,22 @@ def l1median_fast(X, trimming=0, tol=1e-12, maxit=10000, **kwargs):
     and has predictable run time on wide blocks (e.g. spectra). Pass
     centre='l1median_fast' to `VersatileScaler`, `twoblock`, `rtb` or
     `crtb`.
-    Inputs:
-        X: data matrix
-        trimming: accepted for interface compatibility, not used
-        tol: relative convergence tolerance on the iterates
-        maxit: maximum number of iterations
-    Outputs:
-        mu: location estimate (column-wise median when X has one column)
+
+    Parameters
+    ----------
+    X : array-like of shape (n, p)
+        Data matrix.
+    trimming : float, default 0
+        Accepted for interface compatibility; not used.
+    tol : float, default 1e-12
+        Relative convergence tolerance on the iterates.
+    maxit : int, default 10000
+        Maximum number of iterations.
+
+    Returns
+    -------
+    mu : ndarray of shape (p,)
+        Location estimate (the column median when X has one column).
     """
     X = np.asarray(X, dtype=float)
     if X.ndim == 1 or X.shape[1] < 2:

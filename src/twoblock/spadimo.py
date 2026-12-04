@@ -107,7 +107,7 @@ class spadimo(BaseEstimator):
             Data matrix.
 
         weights : array-like of shape (n,)
-            Case weights from a robust estimator (e.g., from rtb.caseweights_).
+            Case weights from a robust estimator (e.g., ``rtb.caseweights_``).
             Weights should be in [0, 1] with lower weights for outliers.
 
         obs : int

@@ -407,56 +407,54 @@ class twoblock(
     Multivariate X and Y data blocks
 
     Parameters
-    -----------
+    ----------
+    n_components_x : int, default 1
+        Number of X block components, at most min(n - 1, rank(X)).
 
-    n_components_x : int, min 1. Note that if applied on data,
-        n_components_x shall take a value <= min(x_data.shape)
+    n_components_y : int or None, default None
+        Number of Y block components, at most min(n - 1, rank(Y)). When
+        None, set equal to `n_components_x`.
 
-    n_components_y : int, min 1. Note that if applied on data,
-        n_components_x shall take a value <= min(x_data.shape)
-        If unspecified, set to equal n_components_x
+    centre : str, default 'mean'
+        Type of centring: 'mean' (recommended), 'median', 'l1median' or
+        'l1median_fast'.
 
-    verbose: Boolean (def true)
-                to print intermediate set of columns retained
+    scale : str, default 'None'
+        Type of scaling: 'std', 'mad' or 'None'.
 
-    centre : str,
-                type of centring (`'mean'` [recommended], `'median'`,
-                `'l1median'` or `'l1median_fast'`),
-
-    scale : str,
-             type of scaling ('std','mad' or 'None')
-             
     sparse : bool, default False
-        If False, the dense twoblock (or 'XY-PLS') method by Cook et al. [1]
-        If True, the Sparse twoblock method by Serneels [2], which requires
-            specifying the eta_x and eta_y sparsity parameters
+        If False, the dense twoblock (or 'XY-PLS') method by Cook et al.
+        [1]. If True, the sparse twoblock method by Serneels [2], which
+        requires the sparsity parameters `eta_x` and `eta_y`.
 
-    eta_x: float, default 0.5,
-        X block sparsity parameter
+    eta_x : float, default 0.5
+        X block sparsity parameter.
 
-    eta_y. float, default 0.5
-        Y block sparsity parameter (in the paper: kappa)
+    eta_y : float, default 0.5
+        Y block sparsity parameter (in the paper: kappa).
 
-    objective : str, default 'cov'
-        Criterion the latent directions maximize:
-        - `'cov'`: covariance of the scores, cov(Xw, Yv) — the published
+    objective : {'cov', 'coskew', 'cov+coskew'}, default 'cov'
+        Criterion the latent directions maximize.
+
+        - 'cov': covariance of the scores, cov(Xw, Yv), the published
           twoblock methods [1], [2], computed through the SVD of the
           cross-covariance matrix.
-        - `'coskew'`: coskewness of the scores. The X block loop
-          maximizes E[(Xw)^2 (Yv)] and the Y block loop mirrors it with
-          E[(Xw)(Yv)^2], each solved by a matrix-free higher-order
-          power method (HOPM, cf. [3]) — no third-order moment tensor
-          is ever formed.
-        - `'cov+coskew'`: convex combination
-          (1-gamma)*cov + gamma*coskew of the two criteria above.
+        - 'coskew': coskewness of the scores. The X block loop maximizes
+          E[(Xw)^2 (Yv)] and the Y block loop mirrors it with
+          E[(Xw)(Yv)^2], each solved by a matrix-free higher-order power
+          method (HOPM, cf. [3]); no third-order moment tensor is ever
+          formed.
+        - 'cov+coskew': convex combination (1-gamma)*cov + gamma*coskew
+          of the two criteria above.
+
         Coskewness mixes third-order moments across variables and is
-        scale dependent; `scale='std'` is recommended for the
-        coskewness-based objectives.
+        scale dependent; `scale='std'` (or `standardize=True`) is
+        recommended for the coskewness-based objectives.
 
     gamma : float in [0, 1], default 0.5
         Coskewness weight for `objective='cov+coskew'`; gamma = 0
-        recovers `'cov'` exactly and gamma = 1 equals `'coskew'`.
-        Ignored for the other objectives.
+        recovers 'cov' exactly and gamma = 1 equals 'coskew'. Ignored for
+        the other objectives.
 
     max_hopm_iter : int, default 100
         Cap on the outer alternating (w, v) iterations per latent
@@ -466,56 +464,69 @@ class twoblock(
         Relative objective-change convergence tolerance of the outer
         HOPM alternation.
 
-    n_hopm_starts : int, min 1, default 5
-        Number of deterministic starting points per latent component
-        for the coskewness-based objectives. The HOPM ascent is only
-        locally convergent; by default it is run from the
+    n_hopm_starts : int, default 5
+        Number of deterministic starting points (at least 1) per latent
+        component for the coskewness-based objectives. The HOPM ascent is
+        only locally convergent; by default it is run from the
         covariance-SVD warm start plus coordinate-vector starts at the
         n_hopm_starts - 1 variables with the highest attainable
-        single-variable objective, and the best attained objective
-        wins. Set to 1 (SVD warm start only) when computation time
-        matters.
+        single-variable objective, and the best attained objective wins.
+        Set to 1 (SVD warm start only) when computation time matters.
 
-    copy : (def True): boolean,
-             whether to copy data into twoblock object.
+    verbose : bool, default True
+        Print notes, such as the set of retained variables.
+
+    copy : bool, default True
+        Whether to copy the data into the twoblock object.
+
+    gpu : bool, default False
+        Run the linear algebra on the GPU through CuPy (requires the
+        'gpu' extra).
 
     standardize : bool, default False
         Score standardization for the coskewness-based objectives.
         When True, each weight extraction maximizes the scale-invariant
         criterion E[t^2 u] / (Var(t) sqrt(Var(u))) (and, for
-        `'cov+coskew'`, the correlation in place of the covariance
-        term), i.e. the raw objective under unit-VARIANCE scores rather
-        than unit-NORM weights. Solved by running the same matrix-free
-        HOPM on regularized-whitened copies of both blocks and mapping
-        the direction back (population effect: the maximizer moves from
-        the between-regime mean-shift direction to its Fisher/LDA
-        discriminant analogue Sigma^{-1} delta). Whitening clips
-        singular values below 1e-8 * s_max, so rank-deficient blocks
-        remain stable. Ignored for `objective='cov'`.
-
+        'cov+coskew', the correlation in place of the covariance term),
+        i.e. the raw objective under unit-variance scores rather than
+        unit-norm weights. Solved by running the same matrix-free HOPM on
+        regularized-whitened copies of both blocks and mapping the
+        direction back (population effect: the maximizer moves from the
+        between-regime mean-shift direction to its Fisher/LDA
+        discriminant analogue Sigma^{-1} delta). Whitening clips singular
+        values below 1e-8 * s_max, so rank-deficient blocks remain
+        stable. Ignored for `objective='cov'`.
 
     Attributes
-    ------------
-    Attributes always provided:
-
-        -  `x_weights_`: X block PLS weighting vectors (usually denoted W)
-        -  `y_weights_`: Y block PLS weighting vectors (usually denoted V)
-        -  `x_loadings_`: X block PLS loading vectors (usually denoted P)
-        -  `y_loadings_`: Y block PLS loading vectors (usually denoted Q)
-        -  `x_scores_`: X block PLS score vectors (usually denoted T)
-        -  `y_scores_`: Y block PLS score vectors (usually denoted U)
-        -  `coef_`: vector of regression coefficients
-        -  `intercept_`: intercept
-        -  `coef_scaled_`: vector of scaled regression coeeficients (when scaling option used)
-        -  `intercept_scaled_`: scaled intercept
-        -  `residuals_`: vector of regression residuals
-        -  `fitted_`: fitted response
-        -  `x_loc_`: X block location estimate
-        -  `y_loc_`: y location estimate
-        -  `x_sca_`: X block scale estimate
-        -  `y_sca_`: y scale estimate
-        -  `centring_`: scaling object used internally (type: `VersatileScaler`)
-
+    ----------
+    x_weights_, y_weights_ : ndarray
+        X and Y block weighting vectors (usually denoted W and V).
+    x_loadings_, y_loadings_ : ndarray
+        X and Y block loading vectors (usually denoted P and Q).
+    x_scores_, y_scores_ : ndarray
+        X and Y block score vectors (usually denoted T and U).
+    x_expvar_, y_expvar_ : ndarray
+        Cumulative share of block variance explained per component.
+    coef_ : ndarray
+        Regression coefficients on the original scale.
+    intercept_ : ndarray
+        Intercept.
+    coef_scaled_ : ndarray
+        Regression coefficients on the centred and scaled data.
+    residuals_ : ndarray
+        Regression residuals.
+    fitted_ : ndarray
+        Fitted response.
+    x_loc_, y_loc_ : ndarray
+        X and Y block location estimates.
+    x_sca_, y_sca_ : ndarray
+        X and Y block scale estimates.
+    centring_ : VersatileScaler
+        Scaling object used internally.
+    x_colret_, y_colret_ : array
+        Retained columns (names for DataFrame input, indices otherwise).
+    x_indret_, y_indret_ : ndarray
+        Indices of the retained columns.
 
     References
     ----------
