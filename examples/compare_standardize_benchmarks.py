@@ -5,6 +5,7 @@ configurations, each with standardize=False (as submitted) and
 standardize=True (new whitened variant), plus the covariance baseline.
 Matches the notebooks' exact designs, splits and settings.
 """
+import os
 import numpy as np
 import pandas as ps
 from joblib import Parallel, delayed
@@ -12,7 +13,7 @@ from sklearn.metrics import r2_score, adjusted_rand_score
 
 from twoblock import tbtree
 
-DATA = "/Users/svenserneels/Documents/Code/twoblock/data"
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
 
 CONFIGS = [
     ("cov | exhaustive", dict(objective="cov")),

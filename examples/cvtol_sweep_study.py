@@ -6,6 +6,7 @@ split (gamma = 0.5), covariance leaves, K = 5 folds. tau_cv = -1
 disables the gate (every CV-valid split accepted).
 Reports test R^2 and tree size.
 """
+import os
 import numpy as np
 import pandas as ps
 from joblib import Parallel, delayed
@@ -13,7 +14,7 @@ from sklearn.metrics import r2_score
 
 from twoblock import tbtree
 
-DATA = "/Users/svenserneels/Documents/Code/twoblock/data"
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
 TAUS = [-1.0, 0.0, 0.005, 0.01, 0.02, 0.05, 0.10]
 
 df = ps.read_csv(f"{DATA}/energy_efficiency.csv")

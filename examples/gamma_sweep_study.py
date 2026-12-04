@@ -14,6 +14,7 @@ gamma = 0 is exactly the covariance tree, gamma = 1 exactly the pure
 coskewness split, so each panel traces the full continuum the reviewer
 asks about. Outputs fig_supp_gamma_sweep.pdf + gamma_sweep_results.csv.
 """
+import os
 import numpy as np
 import pandas as ps
 import matplotlib as mpl
@@ -23,7 +24,7 @@ from sklearn.metrics import r2_score, adjusted_rand_score
 
 from twoblock import tbtree
 
-DATA = "/Users/svenserneels/Documents/Code/twoblock/data"
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
 GAMMAS = [round(0.1 * k, 1) for k in range(11)]
 
 BLUE, RED, GREEN, YELLOW = "#2a78d6", "#e0403f", "#1baf7a", "#eda100"

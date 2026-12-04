@@ -7,6 +7,7 @@ reproduction notebook), plus the standardized coskew split. Metric:
 scale-weighted RMSEP_w per fold (fold's own test sigma). Fit times
 recorded on the 2015 fold (the paper's headline split).
 """
+import os
 import time
 import warnings
 
@@ -38,7 +39,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-DATA = "/Users/svenserneels/Documents/Code/twoblock/data"
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
 x_cols = ['AT', 'AP', 'AH', 'AFDP', 'GTEP', 'TIT', 'TAT', 'TEY', 'CDP']
 y_cols = ['CO', 'NOX']
 WIN = 24

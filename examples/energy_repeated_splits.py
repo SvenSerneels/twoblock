@@ -4,6 +4,7 @@
 Table 2, with wall-clock fit times. Reports mean +/- sd of mean test
 R^2 per model, plus median fit seconds.
 """
+import os
 import time
 
 import numpy as np
@@ -17,7 +18,7 @@ from sklearn.preprocessing import StandardScaler
 
 from twoblock import tbtree, twoblock
 
-DATA = "/Users/svenserneels/Documents/Code/twoblock/data"
+DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
 N_REP = 20
 
 df = ps.read_csv(f"{DATA}/energy_efficiency.csv")

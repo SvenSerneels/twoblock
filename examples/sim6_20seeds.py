@@ -5,6 +5,7 @@ seeds instead of 5, prints the aggregates that feed Table 1 and the
 quoted text numbers, and regenerates Figure 3
 (fig10_coskew_regime_R1.pdf) with +/- 1 sd uncertainty bands.
 """
+import os
 import numpy as np
 import pandas as ps
 import matplotlib as mpl
@@ -15,7 +16,10 @@ from sklearn.metrics import r2_score, adjusted_rand_score
 from twoblock import tbtree
 
 N_SEEDS = 20
-OUT = "/Users/svenserneels/Dropbox/texfiles/ArtS43_TBTREE"
+# Output folder: $TWOBLOCK_OUT if set, else examples/output.
+OUT = os.environ.get("TWOBLOCK_OUT", os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "output"))
+os.makedirs(OUT, exist_ok=True)
 
 INK, MUTED, GRID, BASE = "#0b0b0b", "#898781", "#e1e0d9", "#c3c2b7"
 mpl.rcParams.update({
