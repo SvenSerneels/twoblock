@@ -585,17 +585,6 @@ class tbtree(
         Coskewness weight for ``objective='cov+coskew'``; forwarded to
         the base estimator's ``gamma`` (renamed here because tbtree's
         own ``gamma`` is the slope-divergence weight).
-    standardize : bool, default False.
-        Score standardization for the coskewness-based objectives,
-        forwarded to every per-node base estimator (requires
-        ``base='twoblock'``). When True each extraction maximizes the
-        scale-invariant criterion E[t^2 u] / (Var(t) sqrt(Var(u)))
-        (correlation replacing covariance in the combined objective),
-        solved on regularized-whitened per-node blocks; the population
-        maximizer is then the Fisher/LDA discriminant direction
-        Sigma^{-1} delta of the regime mean shift rather than the raw
-        shift delta. Applies to split, routing and leaf fits alike.
-        Ignored for ``objective='cov'``.
     split_objective : {None, 'cov', 'coskew', 'cov+coskew'}, default None.
         Objective used to grow (and, at prediction time, route) the tree.
         When None it inherits ``objective`` (back-compatible). Set it to
@@ -646,6 +635,17 @@ class tbtree(
         ``[0.0, 0.3, 0.5, 0.7]`` and ``eta_y_grid`` is held at ``eta_y``.
     verbose : bool, default True.
     copy : bool, default True.
+    standardize : bool, default False.
+        Score standardization for the coskewness-based objectives,
+        forwarded to every per-node base estimator (requires
+        ``base='twoblock'``). When True each extraction maximizes the
+        scale-invariant criterion E[t^2 u] / (Var(t) sqrt(Var(u)))
+        (correlation replacing covariance in the combined objective),
+        solved on regularized-whitened per-node blocks; the population
+        maximizer is then the Fisher/LDA discriminant direction
+        Sigma^{-1} delta of the regime mean shift rather than the raw
+        shift delta. Applies to split, routing and leaf fits alike.
+        Ignored for ``objective='cov'``.
 
     Attributes
     ----------
@@ -677,7 +677,6 @@ class tbtree(
         kmeans_plane="t1_u1",
         objective="cov",
         objective_gamma=0.5,
-        standardize=False,
         n_hopm_starts=5,
         split_objective=None,
         split_objective_gamma=None,
@@ -698,6 +697,7 @@ class tbtree(
         eta_y_grid=None,
         verbose=True,
         copy=True,
+        standardize=False,
     ):
         self.base = base
         self.n_components_x = n_components_x
@@ -713,7 +713,6 @@ class tbtree(
         self.kmeans_plane = kmeans_plane
         self.objective = objective
         self.objective_gamma = objective_gamma
-        self.standardize = standardize
         self.n_hopm_starts = n_hopm_starts
         self.split_objective = split_objective
         self.split_objective_gamma = split_objective_gamma
@@ -734,6 +733,7 @@ class tbtree(
         self.eta_y_grid = eta_y_grid
         self.verbose = verbose
         self.copy = copy
+        self.standardize = standardize
 
     # -------------------- internals --------------------
 

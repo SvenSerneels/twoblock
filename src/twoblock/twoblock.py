@@ -456,20 +456,6 @@ class twoblock(
         recovers `'cov'` exactly and gamma = 1 equals `'coskew'`.
         Ignored for the other objectives.
 
-    standardize : bool, default False
-        Score standardization for the coskewness-based objectives.
-        When True, each weight extraction maximizes the scale-invariant
-        criterion E[t^2 u] / (Var(t) sqrt(Var(u))) (and, for
-        `'cov+coskew'`, the correlation in place of the covariance
-        term), i.e. the raw objective under unit-VARIANCE scores rather
-        than unit-NORM weights. Solved by running the same matrix-free
-        HOPM on regularized-whitened copies of both blocks and mapping
-        the direction back (population effect: the maximizer moves from
-        the between-regime mean-shift direction to its Fisher/LDA
-        discriminant analogue Sigma^{-1} delta). Whitening clips
-        singular values below 1e-8 * s_max, so rank-deficient blocks
-        remain stable. Ignored for `objective='cov'`.
-
     max_hopm_iter : int, default 100
         Cap on the outer alternating (w, v) iterations per latent
         component for the coskewness-based objectives.
@@ -490,6 +476,20 @@ class twoblock(
 
     copy : (def True): boolean,
              whether to copy data into twoblock object.
+
+    standardize : bool, default False
+        Score standardization for the coskewness-based objectives.
+        When True, each weight extraction maximizes the scale-invariant
+        criterion E[t^2 u] / (Var(t) sqrt(Var(u))) (and, for
+        `'cov+coskew'`, the correlation in place of the covariance
+        term), i.e. the raw objective under unit-VARIANCE scores rather
+        than unit-NORM weights. Solved by running the same matrix-free
+        HOPM on regularized-whitened copies of both blocks and mapping
+        the direction back (population effect: the maximizer moves from
+        the between-regime mean-shift direction to its Fisher/LDA
+        discriminant analogue Sigma^{-1} delta). Whitening clips
+        singular values below 1e-8 * s_max, so rank-deficient blocks
+        remain stable. Ignored for `objective='cov'`.
 
 
     Attributes
@@ -544,13 +544,13 @@ class twoblock(
         eta_y=.5,
         objective="cov",
         gamma=.5,
-        standardize=False,
         max_hopm_iter=100,
         hopm_tol=1e-9,
         n_hopm_starts=5,
         verbose=True,
         copy=True,
         gpu=False,
+        standardize=False,
         **kwargs
     ):
         self.n_components_x = n_components_x
@@ -562,13 +562,13 @@ class twoblock(
         self.eta_y = eta_y
         self.objective = objective
         self.gamma = gamma
-        self.standardize = standardize
         self.max_hopm_iter = max_hopm_iter
         self.hopm_tol = hopm_tol
         self.n_hopm_starts = n_hopm_starts
         self.verbose = verbose
         self.copy = copy
         self.gpu = gpu
+        self.standardize = standardize
 
         if 'zero_value' in kwargs:
             self.zero_value = kwargs.pop('zero_value')
