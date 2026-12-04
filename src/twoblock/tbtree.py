@@ -30,6 +30,45 @@ from .utils import _check_input, _predict_check_input
 
 _BASE_REGISTRY = {"twoblock": twoblock, "rtb": rtb, "crtb": crtb}
 
+# Fixed constants of the split criteria (not tuning parameters; stated in
+# the tbtree paper, Section 5.2 and Supplementary Section S1).
+# Ridge added to the child cross-product matrices of impurity='slope', for
+# numerical stability only.
+_SLOPE_RIDGE = 1e-8
+# search='kmeans': k-means restarts and seed, and the minimum separation of
+# the two cluster means along t1, in node standard deviations of t1, below
+# which the split is rejected and the node becomes a leaf.
+_KMEANS_N_INIT = 10
+_KMEANS_RANDOM_STATE = 0
+_KMEANS_T1_SEPARATION_EPS = 0.05
+
+# Configurations used in the tbtree paper, exposed through
+# tbtree.from_preset(). Component counts are data dependent and are not
+# part of a preset; pass n_components_x / n_components_y as overrides.
+PRESETS = {
+    # Section 6 simulations: covariance objective, Eriksson variance
+    # impurity, exhaustive cut search.
+    "regime_discovery": dict(
+        base="twoblock", max_depth=4, n_min=15, scale="std",
+        objective="cov", search="exhaustive", impurity="variance",
+        verbose=False,
+    ),
+    # As above with the k-means split in the (t1, u1) plane: highest
+    # regime recovery (ARI) and smallest trees in Supplementary Table S1.
+    "regime_discovery_kmeans": dict(
+        base="twoblock", max_depth=4, n_min=15, scale="std",
+        objective="cov", search="kmeans", kmeans_plane="t1_u1",
+        verbose=False,
+    ),
+    # Table 2 (energy efficiency) combined-split tree: cov+coskew split
+    # with gamma = 0.5, covariance leaf models, CV gate at tau_cv = 0.01.
+    "prediction": dict(
+        base="twoblock", max_depth=4, n_min=40, A=0.3, B=0.3, scale="std",
+        split_objective="cov+coskew", split_objective_gamma=0.5,
+        leaf_objective="cov", cv=5, cv_tol=0.01, verbose=False,
+    ),
+}
+
 
 @dataclass
 class _TBNode:
@@ -104,7 +143,8 @@ def _cut_arrays(t1, Y, A, B, n_min):
     return ts, Ys, cost, valid
 
 
-def _cut_arrays_slope(t1, T_full, Y, A, B, n_min, gamma=0.5, ridge=1e-8):
+def _cut_arrays_slope(t1, T_full, Y, A, B, n_min, gamma=0.5,
+                      ridge=_SLOPE_RIDGE):
     """Slope-aware cost arrays.
 
     Replaces the Eriksson Y-variance term with a regression-based slope term
@@ -412,7 +452,8 @@ def _search_cut_polynomial(t1, Y, A, B, n_min, max_iter=12, eps=1e-12, *,
 
 def _search_cut_kmeans(
     plane_a, plane_b, Y, A, B, n_min,
-    random_state=0, t1_separation_eps=0.05, *,
+    random_state=_KMEANS_RANDOM_STATE,
+    t1_separation_eps=_KMEANS_T1_SEPARATION_EPS, *,
     t1_route=None,
     impurity="variance", T_full=None, U_used=None, gamma=0.5,
 ):
@@ -452,7 +493,8 @@ def _search_cut_kmeans(
     sd = np.where(sd < 1e-12, 1.0, sd)
     pts_std = (pts - mu) / sd
 
-    km = KMeans(n_clusters=2, n_init=10, random_state=random_state).fit(pts_std)
+    km = KMeans(n_clusters=2, n_init=_KMEANS_N_INIT,
+                random_state=random_state).fit(pts_std)
     labels = km.labels_
     mask0 = labels == 0
     mask1 = ~mask0
@@ -520,8 +562,15 @@ class tbtree(
     search : {'exhaustive', 'polynomial', 'kmeans'}, default 'exhaustive'.
         Cut search strategy. ``'polynomial'`` is a heuristic speed-up.
         ``'kmeans'`` runs a 2-cluster k-means in a 2-D score plane (chosen
-        by ``kmeans_plane``) and projects the resulting cluster assignments
-        onto the t1 axis to produce a routable threshold.
+        by ``kmeans_plane``; standardized, ``n_init=10``, seed 0) and
+        places a routable threshold on t1 at the midpoint of the two
+        cluster means, moved to the nearest midpoint between adjacent
+        order statistics. The children, the routing at prediction time and
+        ``apply`` all use this threshold, not the cluster labels. The split
+        is rejected (the node becomes a leaf) when the cluster means differ
+        by less than 0.05 node standard deviations of t1
+        (``_KMEANS_T1_SEPARATION_EPS``) or a child would hold fewer than
+        ``n_min`` rows.
     kmeans_plane : {'t1_u1', 't1_t2', 'u1_u2'}, default 't1_u1'.
         Which 2-D score plane the ``search='kmeans'`` variant clusters in.
         Routing always uses the first X-score t1 (the only axis available at
@@ -546,17 +595,18 @@ class tbtree(
         u-columns instead of variance, with sign-flipped cost so that
         minimising drives *high* within-child kurtosis — i.e. peaked,
         unimodal children, the signature of regime-pure leaves on a
-        bimodal-latent parent. Use when the leaves are expected to be
-        compositionally distinct groups (separation-driven) rather than
-        smoothly-varying neighbourhoods of a continuous regime.
+        bimodal-latent parent. This motivation is heuristic. It may help
+        when the leaves are expected to be compositionally distinct groups
+        (separation-driven) rather than smoothly-varying neighbourhoods of
+        a continuous regime.
         ``'slope'`` replaces the Y-variance term with a regression-based
         slope criterion: at each candidate cut, fit OLS of ``Y`` on the
         parent's score matrix in each child, score by within-child residual
         sum-of-squares (and optionally a sample-size-weighted coefficient
-        divergence reward, see ``gamma``). Empirically this trades a small
-        amount of R² for noticeably cleaner *leaf-to-regime correspondence*
-        (higher regime-F1 / lower per-leaf coef MSE), so prefer it when
-        interpretability of the leaves is the goal.
+        divergence reward, see ``gamma``). The child regressions carry a
+        fixed ridge of ``1e-8`` (``_SLOPE_RIDGE``) for numerical stability
+        only. In the simulations of the paper it did not improve regime
+        recovery over ``'variance'`` (Supplementary Table S1).
     n_u_components : int, default 1.
         Number of Y-side latent components used by ``impurity='variance_u'``.
         Defaults to 1 (the leading canonical pair). Clamped to the number of
@@ -568,10 +618,10 @@ class tbtree(
         ||beta_L - beta_R||_F^2 / ||beta_root||_F^2`` — so extreme cuts
         whose small children produce noisy OLS estimates do not dominate.
         ``gamma=0`` (the default) reduces ``impurity='slope'`` to pure
-        residual-on-T minimisation, which is the form recommended by the
-        Chow-decomposition algebra and the only form that beats variance on
-        regime-F1 in our experiments. Larger values are exposed for
-        research use. Ignored when ``impurity='variance'``.
+        residual-on-T minimisation, the form motivated by the Chow
+        decomposition. Larger values are exposed for research use. Called
+        kappa in the paper, to avoid a clash with the objective weight.
+        Ignored unless ``impurity='slope'``.
     objective : {'cov', 'coskew', 'cov+coskew'}, default 'cov'.
         Criterion the per-node `twoblock` latent directions maximise
         (requires ``base='twoblock'``). ``'cov'`` is the published
@@ -734,6 +784,48 @@ class tbtree(
         self.verbose = verbose
         self.copy = copy
         self.standardize = standardize
+
+    # -------------------- presets --------------------
+
+    PRESETS = PRESETS
+
+    @classmethod
+    def from_preset(cls, name, **overrides):
+        """Construct a tbtree from one of the configurations of the paper.
+
+        Parameters
+        ----------
+        name : {'regime_discovery', 'regime_discovery_kmeans', 'prediction'}
+            ``'regime_discovery'``: covariance objective, Eriksson variance
+            impurity, exhaustive cut search (the Section 6 simulations).
+            ``'regime_discovery_kmeans'``: the same with the k-means split
+            in the (t1, u1) plane, which gave the highest regime recovery
+            and the smallest trees in the simulations.
+            ``'prediction'``: the combined-split tree of the
+            energy-efficiency benchmark (cov+coskew split with gamma = 0.5,
+            covariance leaf models, CV gate with ``cv=5``,
+            ``cv_tol=0.01``).
+        **overrides
+            Constructor arguments that replace or extend the preset, e.g.
+            ``n_components_x`` and ``n_components_y``, which depend on the
+            data and are not part of any preset, or ``n_min`` for data sets
+            much smaller or larger than those of the paper.
+
+        Returns
+        -------
+        tbtree
+            Unfitted estimator; ``get_params()`` shows the full
+            configuration.
+
+        Examples
+        --------
+        >>> t = tbtree.from_preset("prediction", n_components_x=5,
+        ...                        n_components_y=2)
+        """
+        if name not in PRESETS:
+            raise ValueError(
+                f"Unknown preset {name!r}; choose one of {sorted(PRESETS)}")
+        return cls(**{**PRESETS[name], **overrides})
 
     # -------------------- internals --------------------
 

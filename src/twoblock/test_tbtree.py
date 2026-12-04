@@ -566,5 +566,55 @@ class TestTBTree(unittest.TestCase):
         self.assertTrue(np.isfinite(yp).all())
 
 
+    def test_presets_construct_and_override(self):
+        """Presets set the paper configuration; overrides take precedence."""
+        from .tbtree import PRESETS
+        self.assertIs(tbtree.PRESETS, PRESETS)
+        for name, cfg in PRESETS.items():
+            t = tbtree.from_preset(name, n_components_x=3)
+            params = t.get_params()
+            for key, val in cfg.items():
+                self.assertEqual(params[key], val, f"{name}: {key}")
+            self.assertEqual(params["n_components_x"], 3)
+        t = tbtree.from_preset("prediction", n_min=10, cv=None)
+        self.assertEqual(t.n_min, 10)
+        self.assertIsNone(t.cv)
+        with self.assertRaises(ValueError):
+            tbtree.from_preset("no_such_preset")
+
+    def test_preset_prediction_matches_paper_config(self):
+        """'prediction' equals the explicit Table 2 configuration."""
+        explicit = tbtree(
+            base="twoblock", n_components_x=5, n_components_y=2,
+            max_depth=4, n_min=40, A=0.3, B=0.3, scale="std", cv=5,
+            cv_tol=0.01, objective_gamma=0.5, verbose=False,
+            split_objective="cov+coskew", leaf_objective="cov")
+        preset = tbtree.from_preset("prediction", n_components_x=5,
+                                    n_components_y=2)
+        self.assertEqual(preset._resolved_split_objective(),
+                         explicit._resolved_split_objective())
+        self.assertEqual(preset._resolved_leaf_objective(),
+                         explicit._resolved_leaf_objective())
+        df = ps.read_csv("./data/energy_efficiency.csv")
+        X = df.iloc[:400, :8].to_numpy(dtype="float64")
+        Y = df[["heating_load", "cooling_load"]].iloc[:400].to_numpy(
+            dtype="float64")
+        Xn = df.iloc[400:500, :8].to_numpy(dtype="float64")
+        np.testing.assert_allclose(preset.fit(X, Y).predict(Xn),
+                                   explicit.fit(X, Y).predict(Xn))
+
+    def test_presets_fit(self):
+        """Every preset fits and predicts on the energy-efficiency data."""
+        df = ps.read_csv("./data/energy_efficiency.csv")
+        X = df.iloc[:400, :8].to_numpy(dtype="float64")
+        Y = df[["heating_load", "cooling_load"]].iloc[:400].to_numpy(
+            dtype="float64")
+        for name in tbtree.PRESETS:
+            t = tbtree.from_preset(name, n_components_x=3,
+                                   n_components_y=2).fit(X, Y)
+            self.assertGreaterEqual(t.n_leaves_, 1)
+            self.assertTrue(np.isfinite(t.predict(X[:20])).all())
+
+
 if __name__ == "__main__":
     unittest.main()
