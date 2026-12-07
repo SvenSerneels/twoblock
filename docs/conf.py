@@ -68,4 +68,3 @@ suppress_warnings = ["mystnb.unknown_mime_type", "myst.header"]
 
 html_theme = "furo"
 html_title = f"twoblock {release}"
-html_static_path = ["_static"]
