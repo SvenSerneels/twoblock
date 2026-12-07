@@ -455,5 +455,97 @@ class TestCoskewHOPM(unittest.TestCase):
             coskew_hopm(self.X, self.Y, n_starts=0)
 
 
+def _cos(a, b):
+    return float(
+        np.abs(np.dot(a, b)) / (np.linalg.norm(a) * np.linalg.norm(b))
+    )
+
+
+class TestStandardizedCoskew(unittest.TestCase):
+    """Score-standardized (whitened) coskewness objective.
+
+    Population theory on a two-regime mean-shift mixture with common
+    within-regime covariance Sw: the raw unit-norm criterion maximizes
+    at the shift direction delta_x, while the standardized criterion
+    maximizes at the Fisher/LDA direction Sigma^{-1} delta_x. The
+    designs below make those two targets clearly non-collinear.
+    """
+
+    @classmethod
+    def setUp(self):
+        rng = np.random.default_rng(3)
+        n, p, q, pi = 20000, 4, 2, 0.75
+        self.dx = np.array([1.5, 0.0, 0.0, 0.0])
+        self.dy = np.array([1.0, 0.4])
+        # Strong within-regime correlation between coordinates 1 and 2:
+        # Sigma^{-1} dx then points into (1, -0.95, ...) while the raw
+        # shift stays on coordinate 1, so the two targets are far apart.
+        Sw = np.array([[1.0, 0.95, 0.0, 0.0],
+                       [0.95, 1.0, 0.0, 0.0],
+                       [0.0, 0.0, 1.0, 0.0],
+                       [0.0, 0.0, 0.0, 1.0]])
+        L = np.linalg.cholesky(Sw)
+        lab = rng.random(n) < pi
+        X = rng.standard_normal((n, p)) @ L.T
+        X += np.where(lab[:, None], (1 - pi) * self.dx, -pi * self.dx)
+        Y = 0.5 * rng.standard_normal((n, q))
+        Y += np.where(lab[:, None], (1 - pi) * self.dy, -pi * self.dy)
+        self.X, self.Y, self.Sw, self.pi = X, Y, Sw, pi
+        # Total X covariance = within + between (population)
+        Sx = Sw + pi * (1 - pi) * np.outer(self.dx, self.dx)
+        self.fisher = np.linalg.solve(Sx, self.dx)
+
+    def test_raw_and_standardized_targets(self):
+        """Raw -> shift direction; standardized -> Fisher direction."""
+        # The two population targets must genuinely differ for this
+        # test to discriminate.
+        self.assertLess(_cos(self.dx, self.fisher), 0.75)
+        w_raw, _, _ = coskew_hopm(self.X, self.Y, scale="None")
+        w_std, _, f_std = coskew_hopm(self.X, self.Y, scale="None",
+                                      standardize=True)
+        self.assertGreater(_cos(w_raw, self.dx), 0.9)
+        self.assertGreater(_cos(w_std, self.fisher), 0.9)
+        self.assertLess(_cos(w_std, self.dx), 0.85)
+        self.assertGreater(f_std, 0.0)
+        self.assertAlmostEqual(float(np.linalg.norm(w_std)), 1.0, places=8)
+
+    def test_standardize_is_scale_invariant(self):
+        """Rescaling a column maps the direction by the inverse scale."""
+        d = np.ones(self.X.shape[1])
+        d[1] = 1000.0
+        w0, _, f0 = coskew_hopm(self.X, self.Y, scale="None",
+                                standardize=True)
+        w1, _, f1 = coskew_hopm(self.X * d, self.Y, scale="None",
+                                standardize=True)
+        # X D with weights w1 gives the scores of X with weights D w1:
+        # the standardized criterion must recover the same direction.
+        self.assertGreater(_cos(d * w1, w0), 0.999)
+        # ...and the attained (scale-invariant) objective is unchanged.
+        self.assertAlmostEqual(f0, f1, places=6)
+
+    def test_estimator_standardize_fits_and_predicts(self):
+        """twoblock(standardize=True) fits, differs from the raw fit."""
+        tb_std = twoblock(n_components_x=2, n_components_y=1,
+                          scale="None", objective="coskew",
+                          standardize=True, verbose=False)
+        tb_std.fit(self.X, self.Y)
+        self.assertTrue(np.isfinite(tb_std.coef_).all())
+        self.assertTrue(np.isfinite(tb_std.predict(self.X)).all())
+        wn = np.linalg.norm(tb_std.x_weights_, axis=0)
+        np.testing.assert_allclose(wn, np.ones(2), rtol=1e-8)
+
+        tb_raw = twoblock(n_components_x=2, n_components_y=1,
+                          scale="None", objective="coskew",
+                          verbose=False)
+        tb_raw.fit(self.X, self.Y)
+        self.assertLess(
+            _cos(tb_std.x_weights_[:, 0], tb_raw.x_weights_[:, 0]), 0.95
+        )
+
+    def test_standardize_needs_gamma(self):
+        with self.assertRaises(ValueError):
+            coskew_hopm(self.X, self.Y, gamma=0.0, standardize=True)
+
+
 if __name__ == "__main__":
     unittest.main()

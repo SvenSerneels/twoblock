@@ -41,96 +41,108 @@ class rtb(
     RTB Robust Twoblock - Iteratively Reweighted Two-Block Dimension Reduction
 
     Applies M-estimation style iterative reweighting (as in SPRM) to the
-    twoblock method. Case weights are derived from the X block score space
-    and applied to both X and Y blocks.
+    twoblock method. Case weights are derived separately from the X block
+    and Y block score spaces; their product weights the rows of both
+    blocks in each refit.
 
     Parameters
-    -----------
+    ----------
+    n_components_x : int, default 1
+        Number of X block components, at most min(n - 1, rank(X)).
 
-    n_components_x : int, min 1. Note that if applied on data,
-        n_components_x shall take a value <= min(x_data.shape)
-
-    n_components_y : int, min 1. Note that if applied on data,
-        n_components_y shall take a value <= min(y_data.shape)
-        If unspecified, set to equal n_components_x
+    n_components_y : int or None, default None
+        Number of Y block components, at most min(n - 1, rank(Y)). When
+        None, set equal to `n_components_x`.
 
     sparse : bool, default False
-        If False, the dense twoblock method by Cook et al.
-        If True, the sparse twoblock method by Serneels, which requires
-            specifying the eta_x and eta_y sparsity parameters
+        If False, the dense twoblock method by Cook et al. If True, the
+        sparse twoblock method by Serneels, which requires the sparsity
+        parameters `eta_x` and `eta_y`.
 
     eta_x : float, default 0.5
-        X block sparsity parameter
+        X block sparsity parameter.
 
     eta_y : float, default 0.5
-        Y block sparsity parameter
+        Y block sparsity parameter.
 
-    fun : str
-        Downweighting function. 'Hampel' (recommended), 'Fair' or 'Huber'
+    fun : {'Hampel', 'Fair', 'Huber'}, default 'Hampel'
+        Downweighting function; 'Hampel' is recommended.
 
-    probp1 : float
-        Probability cutoff for start of downweighting (e.g. 0.95)
+    probp1 : float, default 0.95
+        Probability cutoff for the start of downweighting.
 
-    probp2 : float
-        Probability cutoff for start of steep downweighting
-        (e.g. 0.975, only relevant if fun='Hampel')
+    probp2 : float, default 0.975
+        Probability cutoff for the start of steep downweighting (Hampel
+        only).
 
-    probp3 : float
-        Probability cutoff for start of outlier omission
-        (e.g. 0.999, only relevant if fun='Hampel')
+    probp3 : float, default 0.999
+        Probability cutoff for the start of outlier omission (Hampel
+        only).
 
-    centre : str,
-        Type of centring ('mean', 'median', 'l1median' or 'kstepLTS')
+    centre : str, default 'median'
+        Type of centring: 'mean', 'median', 'l1median', 'l1median_fast' or
+        'kstepLTS'. 'l1median_fast' computes the same spatial median as
+        'l1median' by a modified Weiszfeld iteration, which is much faster
+        on wide blocks.
 
-    scale : str,
-        Type of scaling ('std', 'mad', 'scaleTau2' or 'None')
+    scale : str, default 'mad'
+        Type of scaling: 'std', 'mad', 'scaleTau2' or 'None'.
 
-    verbose : boolean (def True)
-        Specifying verbose mode
+    verbose : bool, default True
+        Verbose mode.
 
-    maxit : int
-        Maximal number of iterations in M algorithm
+    maxit : int, default 100
+        Maximal number of iterations of the M algorithm.
 
-    tol : float
-        Tolerance for convergence in M algorithm
+    tol : float, default 0.01
+        Convergence tolerance of the M algorithm.
 
-    start_cutoff_mode : str,
-        'specific' will set starting value cutoffs specific to X;
-        any other value will set X cutoffs identically to y cutoffs.
+    start_cutoff_mode : str, default 'specific'
+        'specific' sets starting-value cutoffs specific to X; any other
+        value sets the X cutoffs identical to the Y cutoffs.
 
-    start_X_init : str,
-        'pcapp' will include a PCA/broken stick projection to calculate
-        the starting weights; any other value will calculate starting
-        values based on the X matrix itself.
+    start_X_init : str, default 'pcapp'
+        'pcapp' includes a PCA/broken-stick projection to calculate the
+        starting weights; any other value calculates starting values from
+        the X matrix itself.
 
-    copy : (def True): boolean,
-        Whether to copy data into the object.
+    copy : bool, default True
+        Whether to copy the data into the object.
 
+    gpu : bool, default False
+        Run the inner twoblock fits on the GPU through CuPy (requires the
+        'gpu' extra).
 
     Attributes
-    ------------
-    Attributes always provided:
-
-        -  `x_weights_`: X block PLS weighting vectors (W)
-        -  `y_weights_`: Y block PLS weighting vectors (V)
-        -  `x_loadings_`: X block PLS loading vectors (P)
-        -  `y_loadings_`: Y block PLS loading vectors (Q)
-        -  `x_scores_`: X block PLS score vectors (T)
-        -  `y_scores_`: Y block PLS score vectors (U)
-        -  `coef_`: regression coefficients
-        -  `intercept_`: intercept
-        -  `coef_scaled_`: scaled regression coefficients
-        -  `intercept_scaled_`: scaled intercept
-        -  `residuals_`: regression residuals
-        -  `fitted_`: fitted response
-        -  `x_loc_`: X block location estimate
-        -  `y_loc_`: Y block location estimate
-        -  `x_sca_`: X block scale estimate
-        -  `y_sca_`: Y block scale estimate
-        -  `x_caseweights_`: X block case weights
-        -  `caseweights_`: combined case weights
-        -  `centring_`: scaling object used internally
-
+    ----------
+    x_weights_, y_weights_ : ndarray
+        X and Y block weighting vectors (W and V).
+    x_loadings_, y_loadings_ : ndarray
+        X and Y block loading vectors (P and Q).
+    x_scores_, y_scores_ : ndarray
+        X and Y block score vectors (T and U).
+    coef_ : ndarray
+        Regression coefficients.
+    intercept_ : ndarray
+        Intercept.
+    coef_scaled_ : ndarray
+        Scaled regression coefficients.
+    intercept_scaled_ : ndarray
+        Scaled intercept.
+    residuals_ : ndarray
+        Regression residuals.
+    fitted_ : ndarray
+        Fitted response.
+    x_loc_, y_loc_ : ndarray
+        X and Y block location estimates.
+    x_sca_, y_sca_ : ndarray
+        X and Y block scale estimates.
+    x_caseweights_, y_caseweights_ : ndarray
+        Case weights from the X and Y block score spaces.
+    caseweights_ : ndarray
+        Combined case weights, the product of the two.
+    centring_ : VersatileScaler
+        Scaling object used internally.
     """
 
     def __init__(

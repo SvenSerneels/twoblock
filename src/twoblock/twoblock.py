@@ -34,6 +34,12 @@ _HOPM_INNER_TOL = 1e-10
 _HOPM_DEGENERATE_EPS = 1e-14
 _HOPM_MAX_HALVINGS = 5
 
+# Relative eigenvalue floor for the regularized whitening behind the
+# score-standardized coskewness objectives: singular values below
+# _WHITEN_REG * s_max are clipped to that floor, so rank-deficient or
+# near-collinear blocks whiten stably instead of amplifying noise.
+_WHITEN_REG = 1e-8
+
 
 def _sign_align(a, xp):
     """Flip a so that its largest-|entry| coordinate is positive."""
@@ -121,6 +127,33 @@ def _combined_fixed_point(Ah, u, a0, gamma, n, xp,
         if converged:
             break
     return z
+
+
+def _whiten_block(M, xp, reg=_WHITEN_REG):
+    """
+    Regularized whitening of a centred block M (n x d).
+
+    Factors M/sqrt(n) = U S V' (economy SVD) and returns (Mw, back)
+    where Mw = M V diag(1/s) V' has (near-)identity sample covariance
+    on its row space, and back(a) maps a unit-norm direction of the
+    whitened problem to the original space, w = V diag(1/s) V' a
+    (renormalization is the caller's job). Singular values below
+    reg * s_max are clipped to that floor, so the map stays bounded on
+    rank-deficient blocks. Memory is O(d * min(n, d)): no d x d matrix
+    is formed.
+    """
+    n = M.shape[0]
+    _, s, Vt = xp.linalg.svd(M / np.sqrt(n), full_matrices=False)
+    s_max = float(s[0]) if s.shape[0] else 0.0
+    if s_max < _HOPM_DEGENERATE_EPS:
+        # Zero block: whitening is the identity, directions are moot.
+        return M, lambda a: a
+    s_inv = 1.0 / xp.maximum(s, reg * s_max)
+
+    def back(a):
+        return xp.dot(Vt.T, s_inv * xp.dot(Vt, a))
+
+    return xp.dot(xp.dot(M, Vt.T) * s_inv, Vt), back
 
 
 def _hopm_from_start(Ah, B0, gamma, a0, xp, max_iter, tol):
@@ -212,7 +245,7 @@ def _hopm_rank1(Ah, B0, gamma, xp, max_iter, tol, n_starts):
 
 
 def coskew_hopm(X, Y, gamma=1.0, centre="mean", scale="std", n_starts=5,
-                max_iter=100, tol=1e-9):
+                max_iter=100, tol=1e-9, standardize=False):
     """
     Rank-1 coskewness decomposition of two data blocks by a matrix-free
     higher-order power method (HOPM).
@@ -242,7 +275,8 @@ def coskew_hopm(X, Y, gamma=1.0, centre="mean", scale="std", n_starts=5,
         gamma = 0 reduces to the covariance objective and reproduces the
         leading singular pair of the cross-covariance matrix.
     centre : str, default 'mean'
-        Centring passed to `VersatileScaler` ('mean', 'median', 'l1median').
+        Centring passed to `VersatileScaler` ('mean', 'median', 'l1median',
+        'l1median_fast').
     scale : str, default 'std'
         Scaling passed to `VersatileScaler`. Coskewness mixes third-order
         moments across variables and is scale dependent, so autoscaling is
@@ -256,6 +290,13 @@ def coskew_hopm(X, Y, gamma=1.0, centre="mean", scale="std", n_starts=5,
         Cap on the alternating (w, v) sweeps.
     tol : float, default 1e-9
         Relative objective-change convergence tolerance.
+    standardize : bool, default False
+        When True, maximize the scale-invariant, score-standardized
+        criterion E[t^2 u] / (Var(t) sqrt(Var(u))) (correlation
+        replacing covariance in the combined objective) instead of the
+        raw criterion under unit-norm weights: the HOPM runs on
+        regularized-whitened copies of both blocks and the directions
+        are mapped back. Requires gamma > 0.
 
     Returns
     -------
@@ -264,7 +305,8 @@ def coskew_hopm(X, Y, gamma=1.0, centre="mean", scale="std", n_starts=5,
     v : ndarray of shape (q,)
         Unit-norm Y-block weight vector.
     f : float
-        Attained objective value at (w, v).
+        Attained objective value at (w, v); the standardized objective
+        value when `standardize=True`.
 
     Examples
     --------
@@ -295,6 +337,11 @@ def coskew_hopm(X, Y, gamma=1.0, centre="mean", scale="std", n_starts=5,
         raise ValueError(f"gamma must lie in [0, 1]; got {gamma}.")
     if n_starts < 1:
         raise ValueError(f"n_starts must be at least 1; got {n_starts}.")
+    if standardize and gamma == 0.0:
+        raise ValueError(
+            "standardize=True requires gamma > 0; the standardized "
+            "covariance objective (CCA) is out of scope here."
+        )
 
     centring = VersatileScaler(center=centre, scale=scale, trimming=0)
     X0 = centring.fit_transform(np.asarray(X).astype("float64"))
@@ -306,16 +353,41 @@ def coskew_hopm(X, Y, gamma=1.0, centre="mean", scale="std", n_starts=5,
         uu, _, vvt = xp.linalg.svd(xp.dot(X0.T, Y0) / n)
         w = uu[:, 0].reshape((p,))
         v = vvt[0, :].reshape((q,))
-    else:
-        w = _hopm_rank1(X0, Y0, float(gamma), xp, max_iter, tol,
+        f = _coskew_objective(
+            xp.dot(X0, w), xp.dot(Y0, v), float(gamma), n, xp
+        )
+        return to_numpy(w), to_numpy(v), f
+
+    if standardize:
+        # Whitened blocks turn the unit-norm HOPM problem into the
+        # score-standardized one; directions map back through the
+        # whitening transforms and are reported unit norm.
+        Xw, back_x = _whiten_block(X0, xp)
+        Yw, back_y = _whiten_block(Y0, xp)
+        a = _hopm_rank1(Xw, Yw, float(gamma), xp, max_iter, tol,
                         int(n_starts))
-        # Closed-form partner: the objective is linear in v, so its
-        # maximizer is the normalized gradient. This also pins the sign
-        # that is odd in v, keeping the attained objective non-negative.
-        t = xp.dot(X0, w)
-        g_v = xp.dot(Y0.T, (1.0 - gamma) * t + gamma * t * t) / n
-        nv = float(xp.linalg.norm(g_v))
-        v = g_v / nv if nv >= _HOPM_DEGENERATE_EPS else xp.zeros(q)
+        t = xp.dot(Xw, a)
+        g_b = xp.dot(Yw.T, (1.0 - gamma) * t + gamma * t * t) / n
+        nb = float(xp.linalg.norm(g_b))
+        b = g_b / nb if nb >= _HOPM_DEGENERATE_EPS else xp.zeros(q)
+        # Attained standardized objective, computed on the whitened
+        # (unit-score-variance) problem.
+        f = _coskew_objective(t, xp.dot(Yw, b), float(gamma), n, xp)
+        w, v = back_x(a), back_y(b)
+        nw, nv = float(xp.linalg.norm(w)), float(xp.linalg.norm(v))
+        w = w / nw if nw >= _HOPM_DEGENERATE_EPS else a
+        v = v / nv if nv >= _HOPM_DEGENERATE_EPS else b
+        return to_numpy(w), to_numpy(v), f
+
+    w = _hopm_rank1(X0, Y0, float(gamma), xp, max_iter, tol,
+                    int(n_starts))
+    # Closed-form partner: the objective is linear in v, so its
+    # maximizer is the normalized gradient. This also pins the sign
+    # that is odd in v, keeping the attained objective non-negative.
+    t = xp.dot(X0, w)
+    g_v = xp.dot(Y0.T, (1.0 - gamma) * t + gamma * t * t) / n
+    nv = float(xp.linalg.norm(g_v))
+    v = g_v / nv if nv >= _HOPM_DEGENERATE_EPS else xp.zeros(q)
 
     f = _coskew_objective(xp.dot(X0, w), xp.dot(Y0, v), float(gamma), n, xp)
     return to_numpy(w), to_numpy(v), f
@@ -335,55 +407,54 @@ class twoblock(
     Multivariate X and Y data blocks
 
     Parameters
-    -----------
+    ----------
+    n_components_x : int, default 1
+        Number of X block components, at most min(n - 1, rank(X)).
 
-    n_components_x : int, min 1. Note that if applied on data,
-        n_components_x shall take a value <= min(x_data.shape)
+    n_components_y : int or None, default None
+        Number of Y block components, at most min(n - 1, rank(Y)). When
+        None, set equal to `n_components_x`.
 
-    n_components_y : int, min 1. Note that if applied on data,
-        n_components_x shall take a value <= min(x_data.shape)
-        If unspecified, set to equal n_components_x
+    centre : str, default 'mean'
+        Type of centring: 'mean' (recommended), 'median', 'l1median' or
+        'l1median_fast'.
 
-    verbose: Boolean (def true)
-                to print intermediate set of columns retained
+    scale : str, default 'None'
+        Type of scaling: 'std', 'mad' or 'None'.
 
-    centre : str,
-                type of centring (`'mean'` [recommended], `'median'` or `'l1median'`),
-
-    scale : str,
-             type of scaling ('std','mad' or 'None')
-             
     sparse : bool, default False
-        If False, the dense twoblock (or 'XY-PLS') method by Cook et al. [1]
-        If True, the Sparse twoblock method by Serneels [2], which requires
-            specifying the eta_x and eta_y sparsity parameters
+        If False, the dense twoblock (or 'XY-PLS') method by Cook et al.
+        [1]. If True, the sparse twoblock method by Serneels [2], which
+        requires the sparsity parameters `eta_x` and `eta_y`.
 
-    eta_x: float, default 0.5,
-        X block sparsity parameter
+    eta_x : float, default 0.5
+        X block sparsity parameter.
 
-    eta_y. float, default 0.5
-        Y block sparsity parameter (in the paper: kappa)
+    eta_y : float, default 0.5
+        Y block sparsity parameter (in the paper: kappa).
 
-    objective : str, default 'cov'
-        Criterion the latent directions maximize:
-        - `'cov'`: covariance of the scores, cov(Xw, Yv) — the published
+    objective : {'cov', 'coskew', 'cov+coskew'}, default 'cov'
+        Criterion the latent directions maximize.
+
+        - 'cov': covariance of the scores, cov(Xw, Yv), the published
           twoblock methods [1], [2], computed through the SVD of the
           cross-covariance matrix.
-        - `'coskew'`: coskewness of the scores. The X block loop
-          maximizes E[(Xw)^2 (Yv)] and the Y block loop mirrors it with
-          E[(Xw)(Yv)^2], each solved by a matrix-free higher-order
-          power method (HOPM, cf. [3]) — no third-order moment tensor
-          is ever formed.
-        - `'cov+coskew'`: convex combination
-          (1-gamma)*cov + gamma*coskew of the two criteria above.
+        - 'coskew': coskewness of the scores. The X block loop maximizes
+          E[(Xw)^2 (Yv)] and the Y block loop mirrors it with
+          E[(Xw)(Yv)^2], each solved by a matrix-free higher-order power
+          method (HOPM, cf. [3]); no third-order moment tensor is ever
+          formed.
+        - 'cov+coskew': convex combination (1-gamma)*cov + gamma*coskew
+          of the two criteria above.
+
         Coskewness mixes third-order moments across variables and is
-        scale dependent; `scale='std'` is recommended for the
-        coskewness-based objectives.
+        scale dependent; `scale='std'` (or `standardize=True`) is
+        recommended for the coskewness-based objectives.
 
     gamma : float in [0, 1], default 0.5
         Coskewness weight for `objective='cov+coskew'`; gamma = 0
-        recovers `'cov'` exactly and gamma = 1 equals `'coskew'`.
-        Ignored for the other objectives.
+        recovers 'cov' exactly and gamma = 1 equals 'coskew'. Ignored for
+        the other objectives.
 
     max_hopm_iter : int, default 100
         Cap on the outer alternating (w, v) iterations per latent
@@ -393,42 +464,69 @@ class twoblock(
         Relative objective-change convergence tolerance of the outer
         HOPM alternation.
 
-    n_hopm_starts : int, min 1, default 5
-        Number of deterministic starting points per latent component
-        for the coskewness-based objectives. The HOPM ascent is only
-        locally convergent; by default it is run from the
+    n_hopm_starts : int, default 5
+        Number of deterministic starting points (at least 1) per latent
+        component for the coskewness-based objectives. The HOPM ascent is
+        only locally convergent; by default it is run from the
         covariance-SVD warm start plus coordinate-vector starts at the
         n_hopm_starts - 1 variables with the highest attainable
-        single-variable objective, and the best attained objective
-        wins. Set to 1 (SVD warm start only) when computation time
-        matters.
+        single-variable objective, and the best attained objective wins.
+        Set to 1 (SVD warm start only) when computation time matters.
 
-    copy : (def True): boolean,
-             whether to copy data into twoblock object.
+    verbose : bool, default True
+        Print notes, such as the set of retained variables.
 
+    copy : bool, default True
+        Whether to copy the data into the twoblock object.
+
+    gpu : bool, default False
+        Run the linear algebra on the GPU through CuPy (requires the
+        'gpu' extra).
+
+    standardize : bool, default False
+        Score standardization for the coskewness-based objectives.
+        When True, each weight extraction maximizes the scale-invariant
+        criterion E[t^2 u] / (Var(t) sqrt(Var(u))) (and, for
+        'cov+coskew', the correlation in place of the covariance term),
+        i.e. the raw objective under unit-variance scores rather than
+        unit-norm weights. Solved by running the same matrix-free HOPM on
+        regularized-whitened copies of both blocks and mapping the
+        direction back (population effect: the maximizer moves from the
+        between-regime mean-shift direction to its Fisher/LDA
+        discriminant analogue Sigma^{-1} delta). Whitening clips singular
+        values below 1e-8 * s_max, so rank-deficient blocks remain
+        stable. Ignored for `objective='cov'`.
 
     Attributes
-    ------------
-    Attributes always provided:
-
-        -  `x_weights_`: X block PLS weighting vectors (usually denoted W)
-        -  `y_weights_`: Y block PLS weighting vectors (usually denoted V)
-        -  `x_loadings_`: X block PLS loading vectors (usually denoted P)
-        -  `y_loadings_`: Y block PLS loading vectors (usually denoted Q)
-        -  `x_scores_`: X block PLS score vectors (usually denoted T)
-        -  `y_scores_`: Y block PLS score vectors (usually denoted U)
-        -  `coef_`: vector of regression coefficients
-        -  `intercept_`: intercept
-        -  `coef_scaled_`: vector of scaled regression coeeficients (when scaling option used)
-        -  `intercept_scaled_`: scaled intercept
-        -  `residuals_`: vector of regression residuals
-        -  `fitted_`: fitted response
-        -  `x_loc_`: X block location estimate
-        -  `y_loc_`: y location estimate
-        -  `x_sca_`: X block scale estimate
-        -  `y_sca_`: y scale estimate
-        -  `centring_`: scaling object used internally (type: `VersatileScaler`)
-
+    ----------
+    x_weights_, y_weights_ : ndarray
+        X and Y block weighting vectors (usually denoted W and V).
+    x_loadings_, y_loadings_ : ndarray
+        X and Y block loading vectors (usually denoted P and Q).
+    x_scores_, y_scores_ : ndarray
+        X and Y block score vectors (usually denoted T and U).
+    x_expvar_, y_expvar_ : ndarray
+        Cumulative share of block variance explained per component.
+    coef_ : ndarray
+        Regression coefficients on the original scale.
+    intercept_ : ndarray
+        Intercept.
+    coef_scaled_ : ndarray
+        Regression coefficients on the centred and scaled data.
+    residuals_ : ndarray
+        Regression residuals.
+    fitted_ : ndarray
+        Fitted response.
+    x_loc_, y_loc_ : ndarray
+        X and Y block location estimates.
+    x_sca_, y_sca_ : ndarray
+        X and Y block scale estimates.
+    centring_ : VersatileScaler
+        Scaling object used internally.
+    x_colret_, y_colret_ : array
+        Retained columns (names for DataFrame input, indices otherwise).
+    x_indret_, y_indret_ : ndarray
+        Indices of the retained columns.
 
     References
     ----------
@@ -465,6 +563,7 @@ class twoblock(
         verbose=True,
         copy=True,
         gpu=False,
+        standardize=False,
         **kwargs
     ):
         self.n_components_x = n_components_x
@@ -482,6 +581,7 @@ class twoblock(
         self.verbose = verbose
         self.copy = copy
         self.gpu = gpu
+        self.standardize = standardize
 
         if 'zero_value' in kwargs:
             self.zero_value = kwargs.pop('zero_value')
@@ -500,11 +600,29 @@ class twoblock(
         cross-covariance Ah'B0/n for the covariance objective
         (gamma_eff = 0), the HOPM direction otherwise. Both deflation
         loops call this with the block roles swapped.
+
+        With `standardize=True` (coskewness-based objectives only) the
+        HOPM runs on regularized-whitened copies of both blocks, which
+        solves the scale-invariant, unit-score-variance form of the
+        objective; the recovered direction is mapped back to the
+        original variable space and renormalized.
         """
         n = Ah.shape[0]
         if gamma_eff == 0.0:
             u, _, _ = xp.linalg.svd(xp.dot(Ah.T, B0) / n)
             return u[:, 0].reshape((Ah.shape[1],))
+        if getattr(self, "standardize", False):
+            Aw, back_a = _whiten_block(Ah, xp)
+            Bw, _ = _whiten_block(B0, xp)
+            a = _hopm_rank1(
+                Aw, Bw, gamma_eff, xp, self.max_hopm_iter, self.hopm_tol,
+                int(self.n_hopm_starts)
+            )
+            w = back_a(a)
+            nw = float(xp.linalg.norm(w))
+            if nw < _HOPM_DEGENERATE_EPS:
+                return a
+            return w / nw
         return _hopm_rank1(
             Ah, B0, gamma_eff, xp, self.max_hopm_iter, self.hopm_tol,
             int(self.n_hopm_starts)
@@ -569,10 +687,12 @@ class twoblock(
         gamma_eff = {"cov": 0.0, "coskew": 1.0}.get(
             self.objective, float(self.gamma)
         )
-        if gamma_eff > 0.0 and self.scale == "None" and self.verbose:
+        if gamma_eff > 0.0 and self.scale == "None" and self.verbose \
+                and not self.standardize:
             print(
                 "Note: coskewness-based objectives are scale dependent; "
-                "consider scale='std' for comparable variables."
+                "consider scale='std' for comparable variables, or "
+                "standardize=True for the scale-invariant criterion."
             )
 
         if self.copy:

@@ -66,7 +66,8 @@ class VersatileScaler(_BaseComposition, TransformerMixin, BaseEstimator):
     Parameters
     ----------
         `center`: str or callable, location estimator. String has to be name of the
-                function to be used, or 'None'.
+                function to be used, e.g. 'mean', 'median', 'l1median',
+                'l1median_fast' or 'kstepLTS', or 'None'.
         `scale`: str or callable, scale estimator
         `trimming`: trimming percentage to be used in location and scale estimation.
 

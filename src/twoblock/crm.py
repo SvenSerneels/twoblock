@@ -83,6 +83,7 @@ class crm(BaseEstimator, TransformerMixin, RegressorMixin):
 
     start_cellwise : str or False, default False
         Cellwise robust starting value strategy.
+
         - 'DDC' : use cellwise robust starting values via DDC
           (DetectDeviatingCells) from robpy. DDC detects cellwise outliers
           and imputes them before computing initial estimates. Requires
@@ -103,8 +104,8 @@ class crm(BaseEstimator, TransformerMixin, RegressorMixin):
     copy : bool, default True
         Copy input data.
 
-    Attributes (post-fit)
-    ---------------------
+    Attributes
+    ----------
     coef_ : ndarray of shape (p,) or (p, q)
         Regression coefficients.
 
@@ -493,7 +494,7 @@ class crm(BaseEstimator, TransformerMixin, RegressorMixin):
         """
         Return imputed X (for new data, identify and replace outlying cells).
 
-        For training data, returns the already computed X_imputed_.
+        For training data, returns the already computed ``X_imputed_``.
         For new data, detects cellwise outliers and imputes them.
 
         Parameters

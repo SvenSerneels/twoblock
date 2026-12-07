@@ -68,7 +68,8 @@ class crtb(rtb):
         Probability cutoff for outlier omission (Hampel only).
 
     centre : str, default 'median'
-        Centering: 'mean', 'median', 'l1median', or 'kstepLTS'.
+        Centering: 'mean', 'median', 'l1median', 'l1median_fast' (same
+        estimator as 'l1median', faster on wide blocks), or 'kstepLTS'.
 
     scale : str, default 'mad'
         Scaling: 'std', 'mad', 'scaleTau2', or 'None'.
@@ -98,8 +99,9 @@ class crtb(rtb):
 
     start_cellwise : str or False, default 'prefilter'
         Cellwise robust starting value strategy.
+
         - 'prefilter' : fast column-wise MAD-based pre-filter (default).
-          Flags cells whose |z-score| exceeds the crit_cellwise quantile,
+          Flags cells whose absolute z-score exceeds the crit_cellwise quantile,
           then zeroes them before computing starting case weights.
         - 'DDC' : run DDC (from robpy) on X and Y before computing starting
           case weights. DDC imputes cellwise outliers so that robust
@@ -628,7 +630,8 @@ class crtb(rtb):
         to the original scale.
 
         For data with the same number of rows as the training set the stored
-        cellwise outlier maps (x_cellwise_outliers_, y_cellwise_outliers_) are
+        cellwise outlier maps (``x_cellwise_outliers_``,
+        ``y_cellwise_outliers_``) are
         used directly. For new data SPADIMO is run on each observation using
         uniform case weights to detect outlying cells before imputing.
 

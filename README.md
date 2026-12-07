@@ -9,13 +9,15 @@ The robust version (`rtb`) extends twoblock with iterative M-estimation reweight
 
 The cellwise robust version (`crtb`) extends `rtb` with per-cell outlier weighting for both X and Y blocks, using SPADIMO to identify contaminated cells within flagged observations [4].
 
-The twoblock clustering tree (`tbtree`) is a deterministic, shallow, interpretable top-down regression tree for multivariate Y that fits a local (dense or sparse) twoblock model at every node and leaf [7]. It ships with a novel coskewness-based twoblock decomposition, computed by a matrix-free higher-order power method (`coskew_hopm`) that never forms the third-order comoment tensor; a coskewness split isolates regime structure a covariance split cannot see.
+The twoblock clustering tree (`tbtree`) is a deterministic, shallow, interpretable top-down regression tree for multivariate Y that fits a local (dense or sparse) twoblock model at every node and leaf [7]. It ships with a novel coskewness-based twoblock decomposition, computed by a matrix-free higher-order power method (`coskew_hopm`) that never forms the third-order comoment tensor; a coskewness split can pick up regime structure that carries little covariance.
 
 The diagnostic tool `spadimo` (SPArse DIrections of Maximal Outlyingness) identifies which variables contribute most to making an observation an outlier [5].
 
 The `crm` (Cellwise Robust M-regression) method detects and handles cellwise outliers - individual contaminated cells in the data matrix rather than entire rows [6].
 
 Optional `plotly`-based plot builders in `twoblock.plots` provide ready-made diagnostic figures (scree, scores, loadings, coefficients, predicted-vs-observed, case-weight histograms, cellwise-weight heatmaps, SPADIMO contributions).
+
+Documentation: <https://svenserneels.github.io/twoblock>
 
 ## Installation
 
@@ -87,6 +89,10 @@ r_sparse.fit(X_train, Y_train)
 
 # Inspect case weights (outliers receive low weights)
 print(r_sparse.caseweights_)
+
+# Same spatial-median centring, computed much faster on wide blocks (spectra)
+r_fast = rtb(n_components_x=5, n_components_y=2,
+             centre='l1median_fast', scale='mad').fit(X_train, Y_train)
 
 # Cross-validation
 gcv = GridSearchCV(rtb(verbose=False),
@@ -246,9 +252,10 @@ Key attributes:
 ```python
 from twoblock import tbtree
 
-# Grow a shallow tree, fitting a covariance twoblock model at each leaf.
-t = tbtree(n_components_x=5, n_components_y=2, max_depth=4, n_min=40,
-           scale='std', cv=5, cv_tol=0.01).fit(X, Y)
+# Start from one of the configurations of the tbtree paper. Component counts
+# depend on the data and are always passed explicitly.
+t = tbtree.from_preset("prediction", n_components_x=5, n_components_y=2)
+t.fit(X, Y)
 y_hat = t.predict(Xnew)
 
 # Inspect the tree
@@ -257,21 +264,33 @@ t.depth_           # tree depth
 t.leaves_          # list of leaf nodes, each carrying a local twoblock model
 t.apply(X)         # leaf index each row is routed to
 
-# The recommended (and paper-default) regime-discovery configuration decouples
-# the split and leaf objectives: grow and route the tree with a coskewness (or
-# combined) split that separates regimes, then refit each leaf under the plain
-# covariance objective so the local regressions stay sharp.
+# Presets (constructor defaults are unchanged from earlier releases):
+#   'regime_discovery'         covariance objective, Eriksson variance impurity,
+#                              exhaustive cut search (paper Section 6)
+#   'regime_discovery_kmeans'  the same with the k-means split in the (t1, u1)
+#                              plane: best regime recovery, smallest trees
+#   'prediction'               cov+coskew split (gamma = 0.5), covariance leaf
+#                              models, CV gate (cv=5, cv_tol=0.01); paper Table 2
+t = tbtree.from_preset("regime_discovery", n_components_x=2,
+                       n_components_y=2, n_min=30)   # any argument can be overridden
+
+# Or configure directly, e.g. a combined split with covariance leaves:
 t = tbtree(n_components_x=5, n_components_y=2, max_depth=4, n_min=40,
-           scale='std', split_objective='coskew', leaf_objective='cov').fit(X, Y)
+           scale='std', cv=5, cv_tol=0.01,
+           split_objective='cov+coskew', split_objective_gamma=0.5,
+           leaf_objective='cov').fit(X, Y)
 ```
 
 Key parameters:
-- `split_objective` / `leaf_objective`: decouple the growth/routing objective from the leaf prediction models (`'cov'`, `'coskew'`, `'cov+coskew'`); when both are `None` (default) the leaves reuse the split model
+- `split_objective` / `leaf_objective`: objectives of the split models and of the leaf prediction models (`'cov'`, `'coskew'`, `'cov+coskew'`); when both are `None` (default) every node uses `objective` for both
+- `standardize`: scale-invariant coskewness criterion for the coskewness-based objectives
 - `search`: cut-search heuristic (`'exhaustive'`, `'polynomial'`, `'kmeans'`)
-- `impurity`: split criterion (`'variance'`, `'variance_u'`, `'slope'`, `'kurtosis_u'`)
-- `cv` / `cv_tol`: per-node cross-validation and the split-termination gate
+- `impurity`: response term of the cut cost (`'variance'` — Eriksson's criterion, the default — `'variance_u'`, `'slope'`, `'kurtosis_u'`)
+- `cv` / `cv_tol`: per-node cross-validation and the split gate, best read as a parsimony screen (the split is chosen on all node rows before the gate is consulted)
 - `max_depth`, `n_min`: stopping rules
-- `sparse`, `eta_x`, `eta_y`: sparse twoblock leaf models
+- `sparse`, `eta_x`, `eta_y`: sparse twoblock node models
+
+See the [tbtree guide](https://svenserneels.github.io/twoblock/guide/tbtree.html) for the full description and for the scripts that reproduce the paper.
 
 ### coskew_hopm — Standalone coskewness decomposition
 
@@ -336,12 +355,16 @@ Example notebooks are provided in the [`examples/`](examples/) folder:
 - `gas_turbine_example.ipynb` — Gas turbine CO/NOx emissions
 - `simulation_rtb.ipynb` — Simulation study comparing twoblock, sparse twoblock, rtb, and sparse rtb
 - `crm_simulation.ipynb` — CRM simulation under cellwise contamination with normal and Cauchy noise
-- `cookie_example_crtb.ipynb`, `gas_turbine_example_crtb.ipynb`, `voc_example_crtb.ipynb` — CRTB applied to real datasets
-- `simulation_crtb.py` — CRTB simulation study under cellwise contamination
+- `gas_turbine_example_crtb.ipynb`, `liver_toxicity_example_crtb.ipynb` — CRTB applied to real datasets
+- `simulation_crtb.ipynb` — CRTB simulation study under cellwise contamination
 - `coskew_example.ipynb` — Coskewness twoblock recovering a planted-skew direction covariance cannot see
 - `simulation_tbtree.ipynb` — tbtree on a four-regime latent-variable mixture, with coskewness objectives
 - `energy_efficiency_example_tbtree.ipynb` — UCI energy-efficiency benchmark: tbtree vs flat twoblock vs sklearn
-- `gas_turbine_example_tbtree.ipynb` — Gas turbine CO/NOx emissions under regime drift, decoupled tbtree
+- `gas_turbine_example_tbtree.ipynb` — Gas turbine CO/NOx emissions under regime drift
+
+The `.py` scripts in the same folder reproduce the results of the tbtree paper; the
+[tbtree guide](https://svenserneels.github.io/twoblock/guide/tbtree.html#reproducing-the-paper)
+lists which script produces which table or figure.
 
 ## References
 
@@ -354,8 +377,8 @@ Example notebooks are provided in the [`examples/`](examples/) folder:
     to Sparse PLS2 and CCA."](https://doi.org/10.1002/cem.70051) Journal of
     Chemometrics, 39 (2025): e70051.
 
-[3] S. Serneels. ["Robust Twoblock Dimension Reduction."](https://arxiv.org/pdf/2603.24820) 
-    (2026, submitted). Preprint available at arXiv.org,  arXiv: 2603.24820.
+[3] S. Serneels. ["Robust Twoblock Simultaneous Dimension Reduction and Multivariate Regression."](https://analyticalsciencejournals.onlinelibrary.wiley.com/doi/10.1002/cem.70195)
+    Journal of Chemometrics, 40 (2026): e70195.
 
 [4] S. Serneels. ["Cellwise Robust Twoblock Dimension Reduction."](https://arxiv.org/pdf/2604.15106) 
     (2026, submitted). Preprint available at arXiv.org,  arXiv: 2604.15106.
