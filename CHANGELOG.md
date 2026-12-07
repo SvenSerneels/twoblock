@@ -38,6 +38,12 @@ Release accompanying the second revision of the tbtree paper.
   are appended after them.
 - `tbtree` constructor defaults are unchanged.
 
+### Python support
+
+- Tested on Python 3.9 to 3.15.
+- This is the last release that supports Python 3.9, which has reached
+  end of life. The next release requires Python 3.10 or later.
+
 ## 1.0.0
 
 - `tbtree`, the coskewness objectives and `coskew_hopm`; relicensed under
