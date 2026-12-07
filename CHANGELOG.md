@@ -15,7 +15,7 @@ Release accompanying the second revision of the tbtree paper.
   algorithm (Vardi & Zhang, 2000). Same estimator as `'l1median'`, much
   faster on wide blocks. Available in `twoblock`, `rtb`, `crtb` and
   `VersatileScaler`.
-- Documentation site (Sphinx), with user guides for every estimator and a
+- Documentation site (Sphinx, <https://svenserneels.github.io/twoblock>), with user guides for every estimator and a
   tbtree guide that maps the paper's results to the scripts in `examples/`.
 - Scripts reproducing the tbtree paper: `impurity_options_study.py`,
   `energy_dendrogram_R2.py`, `slump_counts_R2.py`. All paper scripts now

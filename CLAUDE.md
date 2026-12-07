@@ -37,7 +37,7 @@ python -m pytest src/twoblock/test_twoblock.py::TestTwoblock::test_fit  # single
 
 ## Documentation
 
-Sphinx site in `docs/` (furo theme, myst-nb; notebooks are copied from `examples/` at build time and rendered from stored outputs, never executed). Hosted on Read the Docs via `.readthedocs.yaml`; CI builds it with warnings as errors:
+Sphinx site in `docs/` (furo theme, myst-nb; notebooks are copied from `examples/` at build time and rendered from stored outputs, never executed). Published to GitHub Pages (<https://svenserneels.github.io/twoblock>) by `.github/workflows/docs-pages.yml` on every push to master; the `docs` job in `python-package.yml` builds it on PRs. Both build with warnings as errors:
 
 ```bash
 pip install -e ".[docs,plots]"

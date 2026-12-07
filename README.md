@@ -17,7 +17,7 @@ The `crm` (Cellwise Robust M-regression) method detects and handles cellwise out
 
 Optional `plotly`-based plot builders in `twoblock.plots` provide ready-made diagnostic figures (scree, scores, loadings, coefficients, predicted-vs-observed, case-weight histograms, cellwise-weight heatmaps, SPADIMO contributions).
 
-Documentation: <https://twoblock.readthedocs.io>
+Documentation: <https://svenserneels.github.io/twoblock>
 
 ## Installation
 
@@ -290,7 +290,7 @@ Key parameters:
 - `max_depth`, `n_min`: stopping rules
 - `sparse`, `eta_x`, `eta_y`: sparse twoblock node models
 
-See the [tbtree guide](https://twoblock.readthedocs.io/en/latest/guide/tbtree.html) for the full description and for the scripts that reproduce the paper.
+See the [tbtree guide](https://svenserneels.github.io/twoblock/guide/tbtree.html) for the full description and for the scripts that reproduce the paper.
 
 ### coskew_hopm — Standalone coskewness decomposition
 
@@ -363,7 +363,7 @@ Example notebooks are provided in the [`examples/`](examples/) folder:
 - `gas_turbine_example_tbtree.ipynb` — Gas turbine CO/NOx emissions under regime drift
 
 The `.py` scripts in the same folder reproduce the results of the tbtree paper; the
-[tbtree guide](https://twoblock.readthedocs.io/en/latest/guide/tbtree.html#reproducing-the-paper)
+[tbtree guide](https://svenserneels.github.io/twoblock/guide/tbtree.html#reproducing-the-paper)
 lists which script produces which table or figure.
 
 ## References
