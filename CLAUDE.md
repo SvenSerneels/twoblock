@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 `twoblock` is a scikit-learn compatible Python library implementing simultaneous two-block dimension reduction for multivariate X and Y data blocks. It provides:
 - Dense twoblock (Cook, Forzani & Liu, 2023)
 - Sparse twoblock with soft-thresholding variable selection (Serneels, 2025)
-- Robust twoblock (`rtb`) with iterative M-estimation reweighting (Serneels, 2025)
+- Robust twoblock (`rtb`) with iterative M-estimation reweighting (Serneels, J. Chemometrics 40 (2026) e70195)
 - Cellwise robust twoblock (`crtb`) with per-cell outlier weighting (Serneels, 2026)
 - Twoblock clustering tree (`tbtree`) — a top-down regression tree fitting a local twoblock model at each node/leaf, with a coskewness-based twoblock decomposition via a matrix-free higher-order power method exported as `coskew_hopm` (Serneels, 2026)
 - SPADIMO (`spadimo`) for identifying outlier-contributing variables

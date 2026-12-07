@@ -377,8 +377,8 @@ lists which script produces which table or figure.
     to Sparse PLS2 and CCA."](https://doi.org/10.1002/cem.70051) Journal of
     Chemometrics, 39 (2025): e70051.
 
-[3] S. Serneels. ["Robust Twoblock Dimension Reduction."](https://arxiv.org/pdf/2603.24820) 
-    (2026, submitted). Preprint available at arXiv.org,  arXiv: 2603.24820.
+[3] S. Serneels. ["Robust Twoblock Dimension Reduction."](https://analyticalsciencejournals.onlinelibrary.wiley.com/doi/10.1002/cem.70195)
+    Journal of Chemometrics, 40 (2026): e70195.
 
 [4] S. Serneels. ["Cellwise Robust Twoblock Dimension Reduction."](https://arxiv.org/pdf/2604.15106) 
     (2026, submitted). Preprint available at arXiv.org,  arXiv: 2604.15106.
