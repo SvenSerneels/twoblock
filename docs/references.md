@@ -7,8 +7,8 @@
 - **Serneels 2025.** S. Serneels. [Sparse twoblock dimension reduction: a
   versatile alternative to sparse PLS2 and CCA](https://doi.org/10.1002/cem.70051).
   *Journal of Chemometrics* 39 (2025): e70051.
-- **Serneels 2026a.** S. Serneels. [Robust twoblock dimension
-  reduction](https://analyticalsciencejournals.onlinelibrary.wiley.com/doi/10.1002/cem.70195).
+- **Serneels 2026a.** S. Serneels. [Robust twoblock simultaneous dimension
+  reduction and multivariate regression](https://analyticalsciencejournals.onlinelibrary.wiley.com/doi/10.1002/cem.70195).
   *Journal of Chemometrics* 40 (2026): e70195.
 - **Serneels 2026b.** S. Serneels. [Cellwise robust twoblock dimension
   reduction](https://arxiv.org/pdf/2604.15106). Preprint, arXiv:2604.15106
